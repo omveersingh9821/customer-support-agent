@@ -161,6 +161,11 @@ class OrderInput(BaseModel):
     order_id: str = Field(min_length=3, max_length=20)
 
 
+class PolicyQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    query: str = Field(min_length=3, max_length=300)
+
+
 class AwbInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     awb: str = Field(min_length=5, max_length=20)
@@ -316,6 +321,24 @@ def get_tracking(ctx: ToolContext, awb: str) -> dict:
     )
 
 
+def search_policies(ctx: ToolContext, query: str) -> dict:
+    """Policies are public, so no verification. Filtered to THIS seller's documents."""
+    from rag.store import search
+
+    hits = search(ctx.db, ctx.seller_id, query, k=5)
+    if not hits:
+        return error(
+            "no_policies",
+            "This store has not uploaded any policy documents.",
+            "Say you're not sure and offer to connect the support team.",
+        )
+    return {
+        "results": [{"cite": f"{h['title']} > {h['section']}", "text": h["text"]} for h in hits],
+        "how_to_use": "Answer only from these excerpts and cite the one you used. If none of "
+        "them answers the question, say you're not sure and offer the support team.",
+    }
+
+
 # ---------------------------------------------------------------- registry
 
 
@@ -356,6 +379,7 @@ FIELD_DOCS = {
     "order_id": "Order ID like ORD-1012.",
     "email": "Email the shopper gave, if they have no order ID.",
     "awb": "Courier tracking number (AWB) from get_order, like EK1234567890.",
+    "query": "The shopper's policy question in plain words, e.g. 'can a sale item be returned'.",
 }
 
 TOOLS = [
@@ -388,6 +412,15 @@ TOOLS = [
         "wants to know where it is or when it will arrive.",
         AwbInput,
         get_tracking,
+    ),
+    Tool(
+        "search_policies",
+        "Search this store's own policy documents (returns, exchanges, refunds, cash on "
+        "delivery, shipping charges and times, cancellation, address change). Call it for "
+        "ANY question about the store's rules, fees, time limits or what is allowed, before "
+        "answering. No verification is needed. Returns the 5 most relevant excerpts.",
+        PolicyQuery,
+        search_policies,
     ),
 ]
 BY_NAME = {t.name: t for t in TOOLS}

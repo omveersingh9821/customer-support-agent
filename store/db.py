@@ -101,6 +101,12 @@ def _memory_db() -> Database:
 
     database = mongomock.MongoClient(tz_aware=True)[DEFAULT_DB_NAME]
     seed(database, validators=False)
+    try:  # policies need embeddings (gateway or cache); the demo still works without them
+        from rag.ingest import ingest_paths
+
+        ingest_paths(database, "desi-threads", ["data/policies/desi-threads"])
+    except Exception as e:  # noqa: BLE001
+        print(f"Policies not loaded into the memory store: {e}")
     return database
 
 

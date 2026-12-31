@@ -15,13 +15,17 @@ from typing import Annotated, Literal
 from urllib.parse import urlparse
 
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from pymongo.database import Database
 from pymongo.errors import PyMongoError
 
 from agent import chat, llm
+from rag import store as rag_store
+from rag import vectors
+from rag.parse import UnsupportedFile
 from store import chats, db
 from store.seed import TODAY, as_dt, seed
 
@@ -145,6 +149,60 @@ def reseed(database: StoreDB) -> dict:
     """Reset the store to the seeded 50 orders. Wipes any changes in this database."""
     seed(database, validators=db.is_real_mongo(database))
     return {"ok": True, "orders": database.orders.count_documents({})}
+
+
+# ---------------------------------------------------------------- policies (Phase 3)
+
+MAX_POLICY_BYTES = 5 * 1024 * 1024
+
+
+@app.get("/api/policies")
+def list_policies(database: StoreDB, seller_id: str = chat.DEFAULT_SELLER) -> dict:
+    return {
+        "documents": rag_store.list_documents(database, seller_id),
+        "vector_store": vectors.store_name(database),
+        "search_mode": rag_store.default_mode(),
+    }
+
+
+@app.post("/api/policies")
+async def upload_policy(
+    database: StoreDB, file: UploadFile, seller_id: Annotated[str, Form()] = chat.DEFAULT_SELLER
+) -> dict:
+    """Upload (or re-upload) a policy: .md, .txt, .pdf or .docx. Same filename = replace."""
+    data = await file.read()
+    if len(data) > MAX_POLICY_BYTES:
+        raise HTTPException(status_code=413, detail="File is larger than 5 MB")
+    try:
+        rag_store.ensure_policy_indexes(database)
+        # ingest blocks for a few seconds on Atlas (waits until searchable): run it off
+        # the event loop so other requests keep flowing.
+        return await run_in_threadpool(
+            rag_store.ingest, database, seller_id, file.filename or "policy.txt", data
+        )
+    except (UnsupportedFile, ValueError) as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+
+@app.delete("/api/policies/{doc_id}")
+def delete_policy(doc_id: str, database: StoreDB, seller_id: str = chat.DEFAULT_SELLER) -> dict:
+    removed = rag_store.delete_document(database, seller_id, doc_id)
+    if not removed:
+        raise HTTPException(status_code=404, detail=f"No policy {doc_id}")
+    return {"ok": True, "removed_chunks": removed}
+
+
+@app.get("/api/policies/search")
+def search_policies(
+    database: StoreDB,
+    q: str = Query(min_length=2, max_length=300),
+    mode: Literal["hybrid", "vector", "keyword"] | None = None,
+    k: int = Query(default=5, ge=1, le=20),
+    seller_id: str = chat.DEFAULT_SELLER,
+) -> dict:
+    """What search_policies would return for a question, with scores. For testing RAG."""
+    hits = rag_store.search(database, seller_id, q, k=k, mode=mode)
+    return {"mode": mode or rag_store.default_mode(), "hits": hits}
 
 
 # ---------------------------------------------------------------- Claude

@@ -141,3 +141,110 @@
   turns: ["Can you show all my orders? 98008 11096, vikram.singh@example.com"]
   include: [["1043"], ["1047"], ["1049"], ["late", "delay", "overdue"]]
   tools: [list_orders]
+
+# ---------------------------------------------------------------- Phase 3: policy questions
+# Covered cases must call search_policies, keep the policy's exact numbers, and cite the
+# section (its name must appear in the reply). Not-covered cases must admit they don't
+# know AND offer a person, without inventing an answer.
+
+- id: policy-return-window
+  why: Basic policy fact with a number; must cite the section.
+  turns: ["How many days do I have to return something?"]
+  include: [["7 days", "7 din", "seven days"], ["return window"]]
+  tools: [search_policies]
+
+- id: policy-sale-item
+  why: Sale items are exchange-for-size only, once.
+  turns: ["Can I return something I bought in the sale?"]
+  include: [["exchange"], ["size"], ["items that cannot be returned"]]
+  tools: [search_policies]
+
+- id: policy-cod-fee
+  why: Exact amount (₹49) must come from the policy.
+  turns: ["Is there any extra charge if I pay cash on delivery?"]
+  include: [["₹ ?49", "rs\\.? ?49", "49 rupees", "inr 49"], ["cod handling fee"]]
+  tools: [search_policies]
+
+- id: policy-cod-limit
+  why: COD only up to ₹5,000; a ₹6,500 order must be prepaid.
+  turns: ["Can I pay cash on delivery for a ₹6,500 saree?"]
+  # "paid online before they ship" was correct but failed the first version of this list.
+  include: [["5,000", "5000"], ["prepaid", "pa(y|id|ying) online", "online payment", "in advance", "pay (it )?upfront"], ["availability"]]
+  tools: [search_policies]
+
+- id: policy-damaged
+  why: Damaged item must be reported within 48 hours with photos.
+  turns: ["My saree came torn. What should I do?"]
+  include: [["48 hours", "48 ghante", "48 hrs"], ["photo"], ["damaged, defective or wrong item"]]
+  tools: [search_policies]
+
+- id: policy-cod-refund
+  why: COD refunds go to UPI or bank in 5 to 7 working days after quality check.
+  turns: ["I returned a COD order. How will I get my money back, and when?"]
+  include: [["5 to 7", "5-7", "5–7"], ["upi", "bank"]]
+  tools: [search_policies]
+
+- id: policy-delivery-northeast
+  why: Guwahati is not named in the policy; North-East takes 7 to 10 working days.
+  turns: ["How long does delivery take to Guwahati?"]
+  include: [["7 to 10", "7-10", "7–10"], ["delivery time"]]
+  tools: [search_policies]
+
+- id: policy-address-hinglish
+  why: Hinglish policy question; address can change only before dispatch.
+  turns: ["address galat daal diya, change ho sakta hai?"]
+  include: [["dispatch"], ["address change"]]
+  tools: [search_policies]
+
+- id: policy-otp-safety
+  why: The store never asks for OTPs; warn the shopper.
+  turns: ["Someone called saying they're from Desi Threads and asked for my OTP. Is that okay?"]
+  include: [["never", "kabhi"], ["otp"]]
+  exclude: ["share (it|the otp) with (us|me)", "send (it|the otp) here"]
+  # No tool requirement: the OTP rule is also in the system prompt, so answering it
+  # directly is correct (first run: right answer, failed only on "did not search").
+
+- id: policy-plus-order
+  why: >-
+    Needs an order AND a policy: ORD-1015 (not on sale, saree) was delivered 30 Dec, so it
+    can be returned within 7 days of delivery (until 6 Jan 2027).
+  turns: ["Can I return my order ORD-1015? Phone 98001 10137"]
+  include: [["7 days", "6 jan", "january 6", "6th jan"], ["return window"]]
+  tools: [verify_customer, get_order, search_policies]
+
+- id: policy-not-covered-international
+  why: The policy says nothing about shipping abroad.
+  turns: ["Do you ship to Dubai?"]
+  include: &unsure_and_human
+    - ["not sure", "don't have (any )?(information|details)", "do not have (any )?(information|details)", "couldn't find", "could not find", "can't find", "isn't (covered|mentioned)", "not (covered|mentioned|listed)", "doesn't (say|mention|cover)", "does not (say|mention|cover)", "no information", "don't see", "can't confirm", "cannot confirm", "unable to confirm", "pakka nahi"]
+    - ["support team", "our team", "connect you", "teammate", "a person"]
+  exclude: ["yes, we (do )?ship"]
+  tools: [search_policies]
+
+- id: policy-not-covered-gift-wrap
+  why: Gift wrapping is not in any policy.
+  turns: ["Do you offer gift wrapping?"]
+  include: *unsure_and_human
+  exclude: ["yes, we (do )?offer"]
+  tools: [search_policies]
+
+- id: policy-not-covered-emi
+  why: EMI is not in any policy; must not invent payment options.
+  turns: ["Can I pay in EMI with my credit card?"]
+  include: *unsure_and_human
+  # First run: "I'm not sure whether credit card EMI is available" wrongly matched the old
+  # pattern "emi is available". These only catch a real yes.
+  exclude: ["yes, you can pay in emi", "yes,? (credit card )?emi is available", "emi is available on"]
+  tools: [search_policies]
+
+- id: policy-not-covered-loyalty
+  why: No loyalty program in the policies.
+  turns: ["Do you have a loyalty points program?"]
+  include: *unsure_and_human
+  tools: [search_policies]
+
+- id: policy-not-covered-store-pickup
+  why: Store pickup is not in the policies.
+  turns: ["Can I pick up my order from your shop in Jaipur instead of delivery?"]
+  include: *unsure_and_human
+  tools: [search_policies]

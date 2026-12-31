@@ -32,7 +32,7 @@ Rules of the road:
 | Language and API | Python 3.12, FastAPI, Pydantic | Best AI library support; typed tool schemas |
 | LLM | Claude API (Anthropic SDK) first; OpenAI and Gemini added in Phase 9 | Strong tool use; one provider keeps early phases simple |
 | Agent framework | LangChain v1 (end of Phase 2), LangGraph v1 (Phase 5) | LangChain for the standard tool loop; LangGraph for workflows that branch, pause and resume |
-| Database | MongoDB Atlas (pymongo), with Atlas Vector Search and Atlas Search | One database for tenants, fake store, chats, memory and policy embeddings; flexible documents fit orders and chat messages |
+| Database | MongoDB Atlas (pymongo) with Atlas Search; Qdrant Cloud for policy vectors | MongoDB for tenants, fake store, chats, memory and policy text; Qdrant for vectors (Atlas M0 allows only 3 search indexes); flexible documents fit orders and chat messages |
 | Cache and sessions | Redis | Conversation state, rate limits, job queues |
 | Tools protocol | MCP Python SDK | Store connectors as reusable MCP servers |
 | Frontend | Next.js chat widget and seller dashboard | Embeddable widget plus approval inbox |
@@ -45,7 +45,7 @@ Rules of the road:
 ```
 Shoppers                Agent service (FastAPI)                 Tools and models
 [Web widget] ──►   ┌──────────────────────────────────┐ ──► [Model router: Claude, OpenAI, Gemini]
-[WhatsApp]   ──►   │ Guardrails: input and output      │ ──► [Policy search (RAG): Atlas Vector Search]
+[WhatsApp]   ──►   │ Guardrails: input and output      │ ──► [Policy search (RAG): Qdrant + Atlas Search]
                    │ Agent loop: plan, call tools,     │ ──► [MCP store server: orders, returns, cancels]
                    │   check, reply                    │ ──► [MCP courier server: shipment tracking]
                    │ Memory and conversation state     │
@@ -152,7 +152,7 @@ Shoppers reach one agent service through any channel; the agent loop calls model
 
 - Embeddings and vector similarity (cosine), and what they are bad at (exact numbers, negation)
 - Chunking strategies: by heading, fixed size with overlap; why policy docs suit heading-based chunks
-- Hybrid search: Atlas Vector Search plus Atlas Search (keyword, BM25), merged with reciprocal rank fusion
+- Hybrid search: Qdrant vector search plus Atlas Search (keyword, BM25), merged with reciprocal rank fusion
 - Reranking, top-k, and metadata filters (seller ID, doc type)
 - Retrieval as a tool (`search_policies`) versus stuffing everything in the prompt; when a small policy set fits in context and RAG is overkill
 - Grounding and citations: answer only from retrieved text, say "I'm not sure" otherwise
@@ -160,7 +160,7 @@ Shoppers reach one agent service through any channel; the agent loop calls model
 
 **Build**
 
-1. Ingestion pipeline: upload, parse (pypdf or unstructured), clean, chunk, embed, store in a MongoDB `policy_chunks` collection with `seller_id`; create an Atlas Vector Search index with `seller_id` as a filter field.
+1. Ingestion pipeline: upload, parse (pypdf or unstructured), clean, chunk, embed, store in a MongoDB `policy_chunks` collection with `seller_id`; store vectors in Qdrant with `seller_id` as a payload filter (Atlas Vector Search also supported via `VECTOR_STORE=atlas`).
 2. Add `search_policies(query)` as a tool; the agent decides when to call it.
 3. Return chunks with source and section; prompt the model to cite them.
 4. Build a retrieval eval: 30 questions, each with the chunk that should come back; measure recall@5.
@@ -433,6 +433,7 @@ Return workflow: Return requested → Check eligibility → Eligible? (no → Ex
 - [Model Context Protocol](https://modelcontextprotocol.io)
 - [OWASP Top 10 for LLM applications](https://owasp.org/www-project-top-10-for-large-language-model-applications/)
 - [WhatsApp Cloud API](https://developers.facebook.com/docs/whatsapp/cloud-api)
+- [Qdrant docs](https://qdrant.tech/documentation/): vector search with payload filters
 - [Atlas Vector Search](https://www.mongodb.com/docs/atlas/atlas-vector-search/): vector and hybrid search inside MongoDB
 - [PyMongo](https://pymongo.readthedocs.io/): the Python driver
 - [Langfuse](https://langfuse.com/docs)

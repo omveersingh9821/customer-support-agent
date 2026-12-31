@@ -1,0 +1,43 @@
+# Phase 3 retrieval eval: 30 shopper questions and the policy section(s) that answer them.
+# A question counts as a hit at k if ANY expected section is in the top k results.
+# recall@5 = hits@5 / 30. Target: >= 0.9.
+# Questions are worded the way shoppers write (paraphrases, Hinglish, typos), not
+# copied from the headings: copying would make the test too easy.
+
+- {q: "How many days do I have to return something?", expect: [returns/Return window]}
+- {q: "Can I return a sale item?", expect: [returns/Items that cannot be returned]}
+- {q: "the innerwear set doesn't fit, can I send it back", expect: [returns/Items that cannot be returned]}
+- {q: "The saree arrived torn, what do I do?", expect: ["returns/Damaged, defective or wrong item"]}
+- {q: "wrong product aaya hai, kya karu?", expect: ["returns/Damaged, defective or wrong item"]}
+- {q: "Can I return a kurta I already washed once?", expect: [returns/Condition of the item]}
+- {q: "When will I get my refund for a prepaid order?", expect: [returns/Refunds]}
+- {q: "My COD order was returned, how do I get my money back?", expect: [returns/Refunds, cod/Refunds on COD orders]}
+- {q: "Can I exchange it for a bigger size?", expect: [returns/Exchanges]}
+- {q: "the exchange item is cheaper, do I get the difference?", expect: [returns/Exchanges]}
+- {q: "pickup is not available at my pincode, how do I return?", expect: [returns/Return pickup not available]}
+- {q: "How do I start a return?", expect: [returns/How to request a return]}
+- {q: "do you refund the shipping charge when I return?", expect: [returns/Refunds]}
+- {q: "Is COD available for a 6000 rupee order?", expect: [cod/Availability]}
+- {q: "Is there any extra charge for cash on delivery?", expect: [cod/COD handling fee]}
+- {q: "Can I pay the delivery guy with UPI?", expect: [cod/Payment at delivery]}
+- {q: "why did my cash on delivery order get cancelled by itself?", expect: [cod/Order confirmation]}
+- {q: "Can I change my COD order to online payment?", expect: [cod/Switching to prepaid]}
+- {q: "Someone called asking for my OTP, was that you?", expect: [cod/Safety]}
+- {q: "COD option is not showing for my number", expect: [cod/Availability]}
+- {q: "Is the 49 rupee fee refunded if the item is damaged?", expect: [cod/COD handling fee, returns/Refunds]}
+- {q: "How long will delivery take to Guwahati?", expect: [shipping/Delivery time]}
+- {q: "If I order on Sunday when will it be dispatched?", expect: [shipping/Dispatch time]}
+- {q: "is shipping free?", expect: [shipping/Shipping charges]}
+- {q: "Can you send it with Blue Dart instead?", expect: [shipping/Courier partners]}
+- {q: "my tracking link shows nothing yet", expect: [shipping/Tracking]}
+- {q: "My order is 3 days past the delivery date", expect: [shipping/Delayed orders]}
+- {q: "What happens if I'm not home when the courier comes?", expect: [shipping/Failed delivery and RTO]}
+- {q: "address galat daal diya, change ho sakta hai?", expect: [shipping/Address change]}
+- {q: "How do I cancel my order?", expect: [shipping/Cancellation]}
+
+# Exact-term questions (added after the first measurement): codes, amounts and names,
+# where keyword search should help. Without these the set favoured vector search.
+- {q: "what does RTO mean", expect: [shipping/Failed delivery and RTO]}
+- {q: "why was I charged ₹79?", expect: [shipping/Shipping charges]}
+- {q: "do you use Shadowfax?", expect: [shipping/Courier partners]}
+- {q: "48 hours", expect: ["returns/Damaged, defective or wrong item"]}

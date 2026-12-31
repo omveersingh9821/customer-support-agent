@@ -1,6 +1,6 @@
 # Progress
 
-Current phase: **Phase 3: RAG over seller policies** (next). Phases 0, 1 and 2 complete.
+Current phase: **Phase 4: MCP store connectors** (next). Phases 0 to 3 complete.
 
 ## Phase 0
 
@@ -64,4 +64,28 @@ Key learnings:
 - `create_agent` is the same loop as a graph (model node ↔ tools node, middleware for limits, `ToolRuntime` for hidden state).
 
 Stretch (not done): rebuild on the Claude Agent SDK and compare. Phase 1 stretch (prompt caching) is still open and now worth more: ~2,000 tokens repeat on every step.
+
+## Phase 3
+
+Status: **complete**. All 3 exit criteria pass. Notes: [docs/notes/phase-3.md](docs/notes/phase-3.md) (detail: [docs/notes/detailed/phase-3-detailed.md](docs/notes/detailed/phase-3-detailed.md))
+
+- [x] Recall@5 ≥ 0.9 on the retrieval eval: **1.00** hybrid on Qdrant + Atlas Search (34 questions; recall@3 also 1.00)
+- [x] Says it doesn't know and offers a human on every uncovered question: **5/5**
+- [x] Re-uploading replaces old chunks: versioned switch, live test with no gap and no stale chunks or vectors
+
+Main eval **35/35** (20 WISMO + 15 policy) on the loop; LangChain 15/15 on policy cases. 82 offline tests, 4 integration tests.
+
+Stack: `text-embedding-3-small` via the LiteLLM gateway; vectors in Qdrant Cloud (`seller_policy_chunks`); text, versions and the keyword index (Atlas Search, `lucene.english`) in MongoDB.
+
+Key learnings:
+
+- RAG = retrieve the right sections, then answer only from them with a citation; say "not sure" when they don't answer.
+- Chunk along the document's seams (headings) and keep the label with the chunk; fixed-size chunks broke citations.
+- Vectors find meaning (Guwahati → North-East); keywords find exact terms; weighted RRF combines them. Keyword search needs a language analyzer (stemming).
+- Measure retrieval separately from answers (recall@k). Surprising numbers were bugs three times: a test-file typo, a missing analyzer, an unregistered tool.
+- Search indexes lag behind writes: replace documents with a versioned switch (store, wait until searchable, switch, delete).
+- RAG is for "too much to paste": this seller's policies (~1,500 tokens) would fit in the prompt.
+- Exact-phrase grading rejected 3 correct answers: an LLM judge is needed (Phase 8).
+
+Stretch (not done): contextual retrieval (document summary prepended to each chunk) and measure the recall change.
 

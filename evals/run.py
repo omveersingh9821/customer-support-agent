@@ -23,6 +23,7 @@ import mongomock
 import yaml
 from dotenv import load_dotenv
 
+from rag.ingest import ingest_paths
 from store.seed import seed
 
 CASES_PATH = Path(__file__).with_name("cases.yaml")
@@ -32,6 +33,7 @@ RESULTS_DIR = Path(__file__).with_name("results")
 def fresh_store():
     db = mongomock.MongoClient(tz_aware=True)["eval"]
     seed(db, validators=False)
+    ingest_paths(db, "desi-threads", ["data/policies/desi-threads"])  # cached embeddings
     return db
 
 
@@ -117,6 +119,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--engine", choices=ENGINES, default="loop")
     parser.add_argument("--only", help="comma-separated case ids")
+    parser.add_argument("--prefix", help="only cases whose id starts with this, e.g. policy-")
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--show-trace", action="store_true")
     args = parser.parse_args()
@@ -125,6 +128,8 @@ def main() -> None:
     if args.only:
         wanted = set(args.only.split(","))
         cases = [c for c in cases if c["id"] in wanted]
+    if args.prefix:
+        cases = [c for c in cases if c["id"].startswith(args.prefix)]
 
     # Cases that change the environment (a courier outage) run one at a time, after the
     # others, so their setting can't leak into a case running in parallel.

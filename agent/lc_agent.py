@@ -77,7 +77,12 @@ def get_tracking(awb: str, runtime: ToolRuntime[Context]) -> str:
     return _run(runtime, "get_tracking", {"awb": awb})
 
 
-LC_TOOLS = [verify_customer, list_orders, get_order, get_tracking]
+@tool("search_policies", description=tools.BY_NAME["search_policies"].description)
+def search_policies(query: str, runtime: ToolRuntime[Context]) -> str:
+    return _run(runtime, "search_policies", {"query": query})
+
+
+LC_TOOLS = [verify_customer, list_orders, get_order, get_tracking, search_policies]
 
 
 def build_agent(system_prompt: str):

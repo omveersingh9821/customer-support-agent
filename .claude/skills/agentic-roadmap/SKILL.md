@@ -22,7 +22,7 @@ The user is learning to become an agentic engineer by building this project step
 - Keep `agent/loop.py` as the hand-written reference, even after you move to LangChain.
 - Write the eval case before the feature. From Phase 2 on, every bug becomes an eval case.
 - Keep every phase shippable, with a working demo at the end.
-- MongoDB (Atlas) is the one database: fake store, chats, memory, policy embeddings (Atlas Vector Search). Unit tests use mongomock; integration tests (`pytest -m integration`) hit Atlas.
+- MongoDB (Atlas) is the one database: fake store, chats, memory, policy chunks and versions; policy vectors live in Qdrant Cloud (collection `seller_policy_chunks`, shared cluster: never touch other collections), keywords in Atlas Search. Unit tests use mongomock; integration tests (`pytest -m integration`) hit Atlas.
 - Start with the fake MongoDB store, and only switch to real store APIs in Phase 4.
 - Never commit secrets. Keys go in `.env`.
 - Before writing Claude API code, check current model IDs and SDK usage with the claude-api skill. Don't rely on memory.
