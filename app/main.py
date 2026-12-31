@@ -230,4 +230,5 @@ def get_conversation(conversation_id: str, database: StoreDB) -> dict:
     if conversation is None:
         raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
     conversation["messages"] = chats.get_messages(database, conversation_id)
+    conversation["traces"] = chats.get_traces(database, conversation_id)
     return conversation

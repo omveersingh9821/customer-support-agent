@@ -6,9 +6,12 @@ requires-python = ">=3.12"
 dependencies = [
     "anthropic>=2.25.0",
     "fastapi>=0.170.9",
+    "langchain>=1.7.1",
+    "langchain-anthropic>=1.9.3",
     "pydantic>=2.14.4",
     "pymongo>=4.20.3",
     "python-dotenv>=1.2.5",
+    "pyyaml>=6.0.5",
     "uvicorn[standard]>=0.58.0",
 ]
 

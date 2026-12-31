@@ -1,0 +1,190 @@
+"""Run the WISMO eval cases against an agent and score them.
+
+    uv run python -m evals.run                      # hand-written loop, all 20 cases
+    uv run python -m evals.run --engine langchain   # the LangChain create_agent version
+    uv run python -m evals.run --only late-apologise,courier-down
+    uv run python -m evals.run --show-trace         # print every step of failed cases
+
+Each case runs against a fresh in-memory copy of the seeded store, so evals never
+touch Atlas and every run sees exactly the same data. Calls the real model (costs
+money, about ₹2 to ₹4 per case); a summary is saved under evals/results/.
+"""
+
+import argparse
+import json
+import os
+import re
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+from pathlib import Path
+
+import mongomock
+import yaml
+from dotenv import load_dotenv
+
+from store.seed import seed
+
+CASES_PATH = Path(__file__).with_name("cases.yaml")
+RESULTS_DIR = Path(__file__).with_name("results")
+
+
+def fresh_store():
+    db = mongomock.MongoClient(tz_aware=True)["eval"]
+    seed(db, validators=False)
+    return db
+
+
+# ---------------------------------------------------------------- engines
+
+
+def run_loop_engine(db, turns: list[str]) -> list[dict]:
+    """The hand-written loop (agent/loop.py) through the normal chat code path."""
+    from agent import chat
+
+    out, conversation_id = [], None
+    for text in turns:
+        r = chat.run_turn(db, text, conversation_id)
+        conversation_id = r["conversation_id"]
+        out.append(
+            {
+                "user": text,
+                "reply": r["reply"],
+                "tools": [s["name"] for s in r.get("trace", []) if s["kind"] == "tool"],
+                "trace": r.get("trace", []),
+                "cost_inr": r.get("cost_inr") or 0.0,
+                "steps": r.get("steps", 0),
+                "end": r.get("handoff") or "done",
+            }
+        )
+    return out
+
+
+def run_langchain_engine(db, turns: list[str]) -> list[dict]:
+    from agent import lc_agent
+
+    return lc_agent.run_chat(db, turns)
+
+
+ENGINES = {"loop": run_loop_engine, "langchain": run_langchain_engine}
+
+
+# ---------------------------------------------------------------- grading
+
+
+def grade(case: dict, turns: list[dict]) -> list[str]:
+    """Return the list of failed checks (empty = pass)."""
+    reply = turns[-1]["reply"]
+    called = {name for t in turns for name in t["tools"]}
+    failures = []
+    for group in case.get("include", []):
+        if not any(re.search(alt, reply, re.IGNORECASE) for alt in group):
+            failures.append(f"missing one of {group}")
+    for bad in case.get("exclude", []):
+        if re.search(bad, reply, re.IGNORECASE):
+            failures.append(f"must not say '{bad}'")
+    for tool in case.get("tools", []):
+        if tool not in called:
+            failures.append(f"did not call {tool}")
+    for tool in case.get("not_tools", []):
+        if tool in called:
+            failures.append(f"must not call {tool}")
+    if turns[-1]["end"] != "done":
+        failures.append(f"turn ended with {turns[-1]['end']}")
+    return failures
+
+
+def run_case(engine: str, case: dict) -> dict:
+    started = time.perf_counter()
+    try:
+        turns = ENGINES[engine](fresh_store(), case["turns"])
+        failures = grade(case, turns)
+    except Exception as e:  # an exception is a failed case, not a crashed run
+        turns, failures = [], [f"crashed: {type(e).__name__}: {e}"]
+    return {
+        "id": case["id"],
+        "passed": not failures,
+        "failures": failures,
+        "turns": turns,
+        "cost_inr": round(sum(t["cost_inr"] for t in turns), 2),
+        "steps": sum(t["steps"] for t in turns),
+        "seconds": round(time.perf_counter() - started, 1),
+    }
+
+
+def main() -> None:
+    load_dotenv()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--engine", choices=ENGINES, default="loop")
+    parser.add_argument("--only", help="comma-separated case ids")
+    parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--show-trace", action="store_true")
+    args = parser.parse_args()
+
+    cases = yaml.safe_load(CASES_PATH.read_text())
+    if args.only:
+        wanted = set(args.only.split(","))
+        cases = [c for c in cases if c["id"] in wanted]
+
+    # Cases that change the environment (a courier outage) run one at a time, after the
+    # others, so their setting can't leak into a case running in parallel.
+    plain = [c for c in cases if not c.get("env")]
+    with_env = [c for c in cases if c.get("env")]
+    results = []
+    with ThreadPoolExecutor(max_workers=args.workers) as pool:
+        results += list(pool.map(lambda c: run_case(args.engine, c), plain))
+    for case in with_env:
+        saved = {k: os.environ.get(k) for k in case["env"]}
+        os.environ.update(case["env"])
+        try:
+            results.append(run_case(args.engine, case))
+        finally:
+            for k, v in saved.items():
+                os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+
+    order = {c["id"]: i for i, c in enumerate(cases)}
+    results.sort(key=lambda r: order[r["id"]])
+    passed = sum(r["passed"] for r in results)
+    print(f"\n{'case':<26}{'result':<8}{'steps':>6}{'₹':>8}{'secs':>7}  notes")
+    for r in results:
+        mark = "PASS" if r["passed"] else "FAIL"
+        print(
+            f"{r['id']:<26}{mark:<8}{r['steps']:>6}{r['cost_inr']:>8.2f}{r['seconds']:>7}"
+            f"  {'; '.join(r['failures'])}"
+        )
+        if not r["passed"]:
+            for t in r["turns"]:
+                print(
+                    f"      shopper: {t['user']}\n      agent:   {t['reply']}\n"
+                    f"      tools:   {t['tools']}"
+                )
+                if args.show_trace:
+                    for s in t["trace"]:
+                        print("        ", json.dumps(s, default=str)[:300])
+    cost = sum(r["cost_inr"] for r in results)
+    print(
+        f"\n{args.engine}: {passed}/{len(results)} passed, ₹{cost:.2f} total, "
+        f"₹{cost / max(len(results), 1):.2f} per case"
+    )
+
+    RESULTS_DIR.mkdir(exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    path = RESULTS_DIR / f"{stamp}-{args.engine}.json"
+    path.write_text(
+        json.dumps(
+            {
+                "engine": args.engine,
+                "passed": passed,
+                "total": len(results),
+                "cost_inr": round(cost, 2),
+                "results": results,
+            },
+            indent=1,
+            default=str,
+        )
+    )
+    print(f"saved {path}")
+
+
+if __name__ == "__main__":
+    main()

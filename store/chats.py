@@ -3,7 +3,7 @@
   conversations {conversation_id, seller_id, channel, system_prompt, model, effort,
                  title, turns, total_input_tokens, total_output_tokens, total_cost_usd,
                  last_context_tokens, created_at, updated_at}
-  messages      {conversation_id, seller_id, seq, role, text, content, tokens,
+  messages      {conversation_id, seller_id, seq, role, kind, text, content, tokens,
                  input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
                  cost_usd, cost_inr, model, stop_reason, latency_s, request_id, created_at}
 
@@ -16,6 +16,13 @@ these are FROZEN for the life of a conversation. Changing the system prompt or
 model mid-conversation breaks prompt caching, and on Opus 5.5 it also invalidates
 the model's earlier thinking blocks (preserved thinking). If the seller edits
 their tone, new conversations pick it up; existing ones keep what they started with.
+
+Phase 2: one turn can be several rows. `kind` says which:
+  message      the shopper's text or the agent's final reply (shown in the chat)
+  tool_call    an assistant step that asked for tools (replayed, not shown)
+  tool_result  our answers to those tools, sent as a user message (replayed, not shown)
+Every row is replayed to the API in order; only `message` rows are displayed.
+  traces        {conversation_id, turn, end, steps: [model and tool steps]}
 
 Why assistant messages keep `content` (the raw API blocks) as well as `text`:
 the next request must replay the assistant turn exactly as the API returned it,
@@ -41,6 +48,7 @@ def ensure_chat_schema(db: Database) -> None:
     # (conversation_id, seq) is unique: two writers can't both save "message 5".
     db.messages.create_index([("conversation_id", ASCENDING), ("seq", ASCENDING)], unique=True)
     db.messages.create_index([("seller_id", ASCENDING), ("created_at", DESCENDING)])
+    db.traces.create_index([("conversation_id", ASCENDING), ("turn", ASCENDING)])
 
 
 def create_conversation(
@@ -82,11 +90,14 @@ def get_messages(db: Database, conversation_id: str) -> list[dict]:
     return list(cursor.sort("seq", ASCENDING))
 
 
-def save_turn(db: Database, conversation: dict, user_row: dict, assistant_row: dict) -> None:
-    """Append one user message and its reply, and update the conversation's running totals.
+def save_turn(db: Database, conversation: dict, rows: list[dict], totals: dict) -> None:
+    """Append one whole turn and update the conversation's running totals.
 
-    Both rows are written together, after the reply has fully arrived, so history never
-    holds a question without its answer.
+    A turn is the shopper's message, then every agent step (assistant tool calls and
+    our tool results), then the final reply. All rows are written together, after the
+    turn finished, so history never holds a tool call without its result.
+
+    totals: {"context_tokens", "input_tokens", "output_tokens", "cost_usd"} for the turn.
     """
     conversation_id = conversation["conversation_id"]
     last = db.messages.find_one(
@@ -94,28 +105,46 @@ def save_turn(db: Database, conversation: dict, user_row: dict, assistant_row: d
     )
     seq = (last["seq"] + 1) if last else 1
     stamp = now()
-    rows = []
-    for offset, row in enumerate((user_row, assistant_row)):
-        rows.append(
-            {
-                **row,
-                "conversation_id": conversation_id,
-                "seller_id": conversation["seller_id"],
-                "seq": seq + offset,
-                "created_at": stamp,
-            }
-        )
-    db.messages.insert_many(rows)
+    docs = [
+        {
+            **row,
+            "conversation_id": conversation_id,
+            "seller_id": conversation["seller_id"],
+            "seq": seq + offset,
+            "created_at": stamp,
+        }
+        for offset, row in enumerate(rows)
+    ]
+    db.messages.insert_many(docs)
 
     update: dict = {
         "$inc": {
             "turns": 1,
-            "total_input_tokens": assistant_row["context_tokens"],
-            "total_output_tokens": assistant_row["output_tokens"],
-            "total_cost_usd": assistant_row["cost_usd"] or 0.0,
+            "total_input_tokens": totals["input_tokens"],
+            "total_output_tokens": totals["output_tokens"],
+            "total_cost_usd": totals["cost_usd"] or 0.0,
         },
-        "$set": {"updated_at": stamp, "last_context_tokens": assistant_row["context_tokens"]},
+        "$set": {"updated_at": stamp, "last_context_tokens": totals["context_tokens"]},
     }
     if not conversation.get("title"):
-        update["$set"]["title"] = user_row["text"][:60]
+        update["$set"]["title"] = rows[0]["text"][:60]
     db.conversations.update_one({"conversation_id": conversation_id}, update)
+
+
+def save_trace(db: Database, conversation: dict, turn: int, end: str, trace: list[dict]) -> None:
+    """Every step of one turn (model calls and tool calls), for debugging and the console."""
+    db.traces.insert_one(
+        {
+            "conversation_id": conversation["conversation_id"],
+            "seller_id": conversation["seller_id"],
+            "turn": turn,
+            "end": end,
+            "steps": trace,
+            "created_at": now(),
+        }
+    )
+
+
+def get_traces(db: Database, conversation_id: str) -> list[dict]:
+    cursor = db.traces.find({"conversation_id": conversation_id}, NO_ID)
+    return list(cursor.sort("turn", ASCENDING))

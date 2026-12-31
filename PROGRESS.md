@@ -1,6 +1,6 @@
 # Progress
 
-Current phase: **Phase 2: Tool use and the agent loop** (next). Phases 0 and 1 complete.
+Current phase: **Phase 3: RAG over seller policies** (next). Phases 0, 1 and 2 complete.
 
 ## Phase 0
 
@@ -41,3 +41,27 @@ Stretch (not done yet): prompt caching on the stable prefix; measure ₹ per tur
 ## Upcoming
 
 - Phase 2: Tool use and the agent loop
+
+## Phase 2
+
+Status: **complete**. All 4 exit criteria pass. Notes: [docs/notes/phase-2.md](docs/notes/phase-2.md) (detail: [docs/notes/detailed/phase-2-detailed.md](docs/notes/detailed/phase-2-detailed.md))
+
+- [x] 18 of 20 WISMO eval cases pass: **20/20** on the hand-written loop (₹65.17 for the run, ₹3.26 per case)
+- [x] Refuses order details before verification: enforced in code (`not_verified`), 4 eval cases + 6 unit tests
+- [x] Trace log shows each step (model call, tool, input, output, latency): `traces` collection, streamed step events, "Agent steps" in the console
+- [x] LangChain `create_agent` version passes the same cases: **20/20** (₹61.09); step-by-step mapping in the detailed notes
+
+69 offline tests pass. Eval runs: `uv run python -m evals.run [--engine langchain]`.
+
+Key learnings:
+
+- An agent is a loop around `stop_reason`: `tool_use` means run tools and go again; `end_turn` means reply. Limits (8 steps, 90 s) and safe endings for `max_tokens` and `refusal` are part of the loop, not extras.
+- The model only sees a tool's name, description and schema. Say *when* to call it. Return small, pre-computed results (dates formatted, `is_late` decided in code).
+- Security lives in code: verification state is on the conversation, no tool takes a `customer_id`, and "not yours" looks the same as "doesn't exist".
+- Errors are data (`error`, `message`, `next_step`), so the agent recovers by itself (courier outage → last known status).
+- A multi-step turn is saved whole or not at all; every step is replayed next turn (append-only).
+- Evals turn "seems fine" into a score, but a 20/20 can hide bugs: reading replies found the missing late flag. Every bug becomes an eval case.
+- `create_agent` is the same loop as a graph (model node ↔ tools node, middleware for limits, `ToolRuntime` for hidden state).
+
+Stretch (not done): rebuild on the Claude Agent SDK and compare. Phase 1 stretch (prompt caching) is still open and now worth more: ~2,000 tokens repeat on every step.
+

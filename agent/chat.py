@@ -1,4 +1,4 @@
-"""One chat turn: load history, call Claude with streaming, save both messages.
+"""One chat turn: load history, run the agent loop (Phase 2), save every step.
 
 The model API is STATELESS: it remembers nothing between requests. "Memory" in a
 chat is just us re-sending the whole conversation every turn:
@@ -18,22 +18,20 @@ Rules this module follows, and why:
   they were frozen when it started. Never re-render them per turn.
 - Assistant turns are replayed exactly as the API returned them (`content`
   blocks, thinking included), not rebuilt from the display text.
-- Both messages are saved only after the reply has fully arrived, so a failed
-  or interrupted call never leaves a question without an answer in history.
+- The whole turn (message, tool calls, tool results, reply) is saved only after it
+  has fully finished, so a failed turn never leaves a tool call without its result.
 
 `stream_reply` is a generator of events, so the same code serves the
 streaming endpoint (SSE) and the plain JSON endpoint (`run_turn`).
 """
 
 import os
-import time
 from collections.abc import Iterator
 
 import anthropic
 from pymongo.database import Database
 
-from agent import llm
-from agent.pricing import estimate_cost_usd
+from agent import llm, loop, tools
 from agent.prompts import render_system_prompt
 from store import chats
 
@@ -44,6 +42,10 @@ MAX_TOKENS = 16000  # a ceiling, not a target
 HANDOFF_TOO_LONG = (
     "This chat has become quite long, so I'm handing it to our support team, who "
     "can see everything you've written. You can also start a new chat any time."
+)
+HANDOFF_STUCK = (
+    "Sorry, I couldn't finish looking that up just now. I'm passing your chat to our "
+    "support team, who will get back to you here."
 )
 REFUSAL_REPLY = (
     "Sorry, I can't help with that here. I can help with your orders, deliveries, "
@@ -127,79 +129,128 @@ def stream_reply(
         "model": model,
         "max_tokens": MAX_TOKENS,
         "system": conversation["system_prompt"],
-        "messages": build_messages(history, message),
         "output_config": {"effort": conversation["effort"]},
         **llm.fallback_params(model),
     }
+    ctx = tools.ToolContext.for_conversation(db, conversation)
 
-    started = time.perf_counter()
-    first_token_s = None
+    result = None
     try:
-        with open_stream(**params) as stream:
-            request_id = llm.request_id_from(stream.response.headers)
-            for text in stream.text_stream:
-                if first_token_s is None:
-                    first_token_s = time.perf_counter() - started
-                yield {"type": "delta", "text": text}
-            final = stream.get_final_message()
+        for event in loop.run_loop(open_stream, params, build_messages(history, message), ctx):
+            if event["type"] == "loop_end":
+                result = event
+            else:
+                yield event
     except anthropic.APIError as e:
         raise llm.as_llm_error(e) from e
-    latency = time.perf_counter() - started
 
-    if final.stop_reason == "refusal":
-        # Not saved: replaying a declined turn adds nothing, and the shopper can rephrase.
-        yield {"type": "delta", "text": REFUSAL_REPLY}
+    turn = conversation["turns"] + 1
+    chats.save_trace(db, conversation, turn, result["end"], result["trace"])
+    if result["end"] != "done":
+        # Refusal, step limit, timeout or a cut-off reply: answer safely and save nothing,
+        # because a half-finished turn (a tool call without its result) would break history.
+        reply = REFUSAL_REPLY if result["end"] == "refusal" else HANDOFF_STUCK
+        yield {"type": "delta", "text": reply}
         yield {
             "type": "done",
             "conversation_id": conversation_id,
-            "reply": REFUSAL_REPLY,
-            "handoff": "refusal",
+            "reply": reply,
+            "handoff": result["end"],
             "saved": False,
+            "steps": result["steps"],
+            "trace": result["trace"],
         }
         return
 
-    usage = final.usage
-    cache_read = getattr(usage, "cache_read_input_tokens", 0) or 0
-    cache_write = getattr(usage, "cache_creation_input_tokens", 0) or 0
-    context_tokens = usage.input_tokens + cache_read + cache_write
-    usd = estimate_cost_usd(usage, final.model, model)
+    final = result["final"]
+    model_steps = [s for s in result["trace"] if s["kind"] == "model"]
+    first, last = model_steps[0], model_steps[-1]
+    costs = [s["cost_usd"] for s in model_steps]
+    usd = None if any(c is None for c in costs) else sum(costs)
     inr = None if usd is None else usd * llm.usd_to_inr()
     reply = "".join(block.text for block in final.content if block.type == "text")
 
-    # Tokens the new user message added: this request's context minus the previous one's
-    # (previous context + previous reply). The first message also carries the system prompt.
+    # Tokens the new user message added: the first request's context minus everything the
+    # previous turn ended with (its last request's context + its last reply).
     previous = next((row for row in reversed(history) if row["role"] == "assistant"), None)
     previous_total = previous["context_tokens"] + previous["output_tokens"] if previous else 0
-    user_tokens = max(context_tokens - previous_total, 0)
+    user_tokens = max(first["context_tokens"] - previous_total, 0)
 
-    user_row = {
-        "role": "user",
-        "text": message,
-        "content": message,
-        "tokens": user_tokens,
-        "cost_usd": 0.0,  # billed as part of the request; see the reply row
-        "cost_inr": 0.0,
-    }
-    assistant_row = {
+    rows = [
+        {
+            "role": "user",
+            "kind": "message",
+            "text": message,
+            "content": message,
+            "tokens": user_tokens,
+            "cost_usd": 0.0,
+            "cost_inr": 0.0,
+        }
+    ]
+    # Every step the loop added, replayed verbatim next turn. The last one is the reply.
+    model_by_step = {s["step"]: s for s in model_steps}
+    step = 0
+    for item in result["added"][:-1]:
+        if item["role"] == "assistant":
+            step += 1
+            s = model_by_step[step]
+            rows.append(
+                {
+                    "role": "assistant",
+                    "kind": "tool_call",
+                    "text": "",
+                    "content": item["content"],
+                    "context_tokens": s["context_tokens"],
+                    "output_tokens": s["output_tokens"],
+                    "step": step,
+                }
+            )
+        else:
+            rows.append(
+                {
+                    "role": "user",
+                    "kind": "tool_result",
+                    "text": "",
+                    "content": item["content"],
+                    "step": step,
+                }
+            )
+    tool_names = [s["name"] for s in result["trace"] if s["kind"] == "tool"]
+    final_row = {
         "role": "assistant",
+        "kind": "message",
         "text": reply,
-        # Replayed verbatim next turn. exclude_none drops SDK-only empty fields.
-        "content": [block.model_dump(mode="json", exclude_none=True) for block in final.content],
-        "tokens": usage.output_tokens,
-        "context_tokens": context_tokens,
-        "input_tokens": usage.input_tokens,
-        "output_tokens": usage.output_tokens,
-        "cache_read_tokens": cache_read,
-        "cache_write_tokens": cache_write,
+        "content": result["added"][-1]["content"],
+        "tokens": last["output_tokens"],
+        "context_tokens": last["context_tokens"],
+        "input_tokens": final.usage.input_tokens,
+        "output_tokens": last["output_tokens"],
+        "turn_context_tokens": sum(s["context_tokens"] for s in model_steps),
+        "turn_output_tokens": sum(s["output_tokens"] for s in model_steps),
+        "cache_read_tokens": getattr(final.usage, "cache_read_input_tokens", 0) or 0,
+        "cache_write_tokens": getattr(final.usage, "cache_creation_input_tokens", 0) or 0,
         "cost_usd": usd,
         "cost_inr": inr,
         "model": final.model,
         "stop_reason": final.stop_reason,
-        "latency_s": round(latency, 2),
-        "first_token_s": None if first_token_s is None else round(first_token_s, 2),
-        "request_id": request_id,
+        "steps": len(model_steps),
+        "tools_used": tool_names,
+        "latency_s": result["latency_s"],
+        "first_token_s": result["first_token_s"],
+        "request_id": last["request_id"],
     }
-    chats.save_turn(db, conversation, user_row, assistant_row)
+    rows.append(final_row)
+    chats.save_turn(
+        db,
+        conversation,
+        rows,
+        {
+            "context_tokens": last["context_tokens"],
+            "input_tokens": final_row["turn_context_tokens"],
+            "output_tokens": final_row["turn_output_tokens"],
+            "cost_usd": usd,
+        },
+    )
 
     yield {
         "type": "done",
@@ -207,21 +258,25 @@ def stream_reply(
         "reply": reply,
         "saved": True,
         "handoff": None,
-        "turn": conversation["turns"] + 1,
+        "turn": turn,
         "user_tokens": user_tokens,
+        "trace": result["trace"],
         **{
-            k: assistant_row[k]
+            k: final_row[k]
             for k in (
                 "context_tokens",
                 "output_tokens",
+                "turn_context_tokens",
+                "turn_output_tokens",
                 "cache_read_tokens",
                 "cache_write_tokens",
                 "cost_usd",
                 "cost_inr",
                 "model",
                 "stop_reason",
+                "steps",
+                "tools_used",
                 "latency_s",
-                "first_token_s",
                 "request_id",
             )
         },
