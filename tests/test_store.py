@@ -1,78 +1,93 @@
 """The fake store must hold the scenarios later phases depend on."""
 
-from datetime import date
+from datetime import timedelta
 
 from store import db
-from store.seed import STATUS_PLAN, TODAY, seed
+from store.seed import STATUS_PLAN, TODAY, as_dt, build_documents
+
+NOW = as_dt(TODAY)
 
 
-def test_seeds_exactly_50_orders(conn):
-    assert conn.execute("SELECT count(*) FROM orders").fetchone()[0] == 50
+def test_seeds_exactly_50_orders(mongo_db):
+    assert mongo_db.orders.count_documents({}) == 50
 
 
-def test_every_status_and_payment_mode_is_present(conn):
-    statuses = {r[0] for r in conn.execute("SELECT DISTINCT status FROM orders")}
-    modes = {r[0] for r in conn.execute("SELECT DISTINCT payment_mode FROM orders")}
-    assert statuses == set(STATUS_PLAN)
-    assert modes == {"prepaid", "cod"}
+def test_every_status_and_payment_mode_is_present(mongo_db):
+    assert set(mongo_db.orders.distinct("status")) == set(STATUS_PLAN)
+    assert set(mongo_db.orders.distinct("payment_mode")) == {"prepaid", "cod"}
 
 
-def test_returns_any_order_by_id(conn):
-    for (order_id,) in conn.execute("SELECT order_id FROM orders").fetchall():
-        order = db.get_order(conn, order_id)
-        assert order is not None and order["order_id"] == order_id
+def test_returns_any_order_by_id(mongo_db):
+    for order_id in mongo_db.orders.distinct("order_id"):
+        order = db.get_order(mongo_db, order_id)
+        assert order["order_id"] == order_id
+        assert order["customer"]["name"]
 
 
-def test_order_lookup_tolerates_customer_typing(conn):
-    assert db.get_order(conn, "  ord-1012 ")["order_id"] == "ORD-1012"
+def test_results_never_leak_mongo_ids(mongo_db):
+    order = db.get_order(mongo_db, "ORD-1012")
+    assert "_id" not in order and "_id" not in order["customer"]
 
 
-def test_unknown_order_returns_none(conn):
-    assert db.get_order(conn, "ORD-9999") is None
+def test_order_lookup_tolerates_customer_typing(mongo_db):
+    assert db.get_order(mongo_db, "  ord-1012 ")["order_id"] == "ORD-1012"
 
 
-def test_shipped_orders_have_tracking_and_placed_orders_do_not(conn):
-    for order_id, status in conn.execute("SELECT order_id, status FROM orders").fetchall():
-        order = db.get_order(conn, order_id)
-        if status in ("placed", "cancelled"):
-            assert order["awb"] is None
+def test_unknown_order_returns_none(mongo_db):
+    assert db.get_order(mongo_db, "ORD-9999") is None
+
+
+def test_only_shipped_orders_have_an_embedded_shipment(mongo_db):
+    for order in mongo_db.orders.find():
+        if order["status"] in ("placed", "cancelled"):
+            assert order["shipment"] is None
         else:
-            assert order["awb"] is not None
+            assert order["shipment"]["awb"]
 
 
-def test_has_late_shipments(conn):
-    late = conn.execute(
-        "SELECT count(*) FROM shipments WHERE status = 'in_transit' AND eta < ?",
-        (TODAY.isoformat(),),
-    ).fetchone()[0]
+def test_has_late_shipments(mongo_db):
+    late = mongo_db.orders.count_documents(
+        {"shipment.status": "in_transit", "shipment.eta": {"$lt": NOW}}
+    )
     assert late >= 1
 
 
-def test_has_deliveries_inside_and_outside_return_window(conn):
-    rows = conn.execute("SELECT delivered_at FROM orders WHERE status = 'delivered'").fetchall()
-    ages = [(TODAY - date.fromisoformat(d)).days for (d,) in rows]
-    assert any(a <= 7 for a in ages) and any(a > 7 for a in ages)
+def test_has_deliveries_inside_and_outside_return_window(mongo_db):
+    window_start = NOW - timedelta(days=7)
+    inside = mongo_db.orders.count_documents({"delivered_at": {"$gte": window_start}})
+    outside = mongo_db.orders.count_documents({"delivered_at": {"$lt": window_start}})
+    assert inside >= 1 and outside >= 1
 
 
-def test_some_customers_have_several_orders(conn):
-    top = conn.execute(
-        "SELECT count(*) c FROM orders GROUP BY customer_id ORDER BY c DESC LIMIT 1"
-    ).fetchone()[0]
-    assert top >= 3
+def test_some_customers_have_several_orders(mongo_db):
+    top = next(
+        mongo_db.orders.aggregate(
+            [
+                {"$group": {"_id": "$customer_id", "orders": {"$sum": 1}}},
+                {"$sort": {"orders": -1}},
+                {"$limit": 1},
+            ]
+        )
+    )
+    assert top["orders"] >= 3
 
 
-def test_find_customer_by_phone_ignores_formatting(conn):
-    phone = conn.execute("SELECT phone FROM customers LIMIT 1").fetchone()[0]
+def test_list_orders_for_customer_is_newest_first(mongo_db):
+    orders = db.list_orders_for_customer(mongo_db, "CUST-001")
+    dates = [o["created_at"] for o in orders]
+    assert len(orders) >= 3 and dates == sorted(dates, reverse=True)
+
+
+def test_find_customer_by_phone_ignores_formatting(mongo_db):
+    phone = mongo_db.customers.find_one()["phone"]
     messy = phone.replace("+91 ", "0").replace(" ", "-")
-    assert db.find_customer_by_phone(conn, messy)["phone"] == phone
+    assert db.find_customer_by_phone(mongo_db, messy)["phone"] == phone
 
 
-def test_seed_is_deterministic(tmp_path):
-    dumps = []
-    for name in ("a.db", "b.db"):
-        path = str(tmp_path / name)
-        seed(path)
-        c = db.connect(path)
-        dumps.append(list(c.iterdump()))
-        c.close()
-    assert dumps[0] == dumps[1]
+def test_every_document_carries_seller_id():
+    for docs in build_documents().values():
+        assert all(d["seller_id"] == "desi-threads" for d in docs)
+
+
+def test_seed_is_deterministic():
+    assert build_documents() == build_documents()

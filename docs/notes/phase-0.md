@@ -1,6 +1,6 @@
 # Phase 0 notes: foundations and setup
 
-Phase 0 produced a working Python 3.12 project, a deterministic fake store with 50 orders, three seller policies, a FastAPI service that returns any order by ID, a first-call script that prints answer, tokens and rupee cost, and 19 passing tests. The only open exit criterion is running the first-call script with your own API key.
+Phase 0 produced a working Python 3.12 project, a deterministic fake store with 50 orders, three seller policies, a FastAPI service that returns any order by ID, a first-call script that prints answer, tokens and rupee cost, and 22 passing tests. The store runs on MongoDB (Atlas in development, an in-memory fake in tests). Open item: fix the Atlas database user credentials, then seed Atlas and run the integration tests.
 
 ## 1. What we built
 
@@ -8,14 +8,13 @@ Phase 0 produced a working Python 3.12 project, a deterministic fake store with 
 | --- | --- | --- |
 | `pyproject.toml`, `uv.lock`, `.python-version` | Dependencies, Python 3.12, ruff and pytest config | Reproducible installs; anyone gets the same versions with `uv sync` |
 | `.env.example`, `.gitignore` | Config template; keeps `.env` and `*.db` out of git | Secrets never enter the repo |
-| `store/schema.sql` | Tables: sellers, customers, orders, shipments, returns | Shaped like a real store so Phase 4 can swap in a real API |
-| `store/db.py` | `get_order`, `list_orders_for_customer`, `find_customer_by_phone` | Returns plain dicts, so callers never depend on SQLite |
-| `store/seed.py` | Seeds 50 orders, deterministic | Same data every run, so tests and evals are repeatable |
+| `store/db.py` | MongoDB client, indexes, `$jsonSchema` validators, `get_order`, `list_orders_for_customer`, `find_customer_by_phone` | Returns plain dicts without `_id`, so callers never depend on MongoDB types |
+| `store/seed.py` | `build_documents()` (pure, no database) and `seed(db)` | Same data every run, so tests and evals are repeatable |
 | `data/policies/desi-threads/*.md` | Returns, shipping and COD policies | The knowledge base for RAG in Phase 3 |
 | `agent/pricing.py` | Cost per response from `usage` | Cost is a product metric from day one |
 | `scripts/first_call.py` | One question in, answer + tokens + cost out | Your first look at the Messages API |
 | `app/main.py` | `GET /health`, `GET /orders/{id}` | The service that grows a `/chat` endpoint in Phase 1 |
-| `tests/` | 19 tests: store scenarios, pricing math, API | Exit criteria as code |
+| `tests/` | 22 unit tests (in-memory mongomock) + 3 integration tests (real Atlas, `-m integration`) | Exit criteria as code |
 | `agent/`, `evals/`, `web/` | Empty for now | Filled in Phases 1, 2 and 10 |
 
 ### The seeded data, and the scenario each part sets up
@@ -72,16 +71,28 @@ These are assumptions, not measurements. The gap is why Phase 1 adds prompt cach
 - `output_config={"effort": "low"}`: Opus 5.5 defaults to `medium`; chat-style replies usually do fine at `low`, which is faster and cheaper. Measure before raising it.
 - A request can end with `stop_reason == "refusal"` (HTTP 200, not an error). We turn on server-side fallbacks (`fallbacks="default"`), so a declined request is retried on a fallback model within the same call.
 
+### MongoDB basics used here
+
+- **Documents and collections.** A document is a JSON-like record (BSON); a collection holds documents. No fixed schema unless you add a validator.
+- **Embed or reference?** Embed data that is read together and belongs to one parent (shipment in order). Reference data with its own lifecycle or that grows unbounded (returns, later chat messages).
+- **Indexes** make reads fast and enforce uniqueness (`order_id`). Without one, MongoDB scans the whole collection.
+- **One `MongoClient` per process.** It holds a connection pool; creating one per request wastes connections.
+- **Atlas** is MongoDB's hosted service. From Phase 3, Atlas Vector Search stores policy embeddings in the same cluster.
+
 ## 3. Design decisions and why
 
 | Decision | Why | Alternative we rejected |
 | --- | --- | --- |
-| Fake SQLite store first | Fast, free, fully controllable; we can create any edge case | Real Shopify sandbox now: slow setup, can't force edge cases |
+| Fake store in our own MongoDB first | Fully controllable; we can create any edge case | Real Shopify sandbox now: slow setup, can't force edge cases |
+| MongoDB as the one database | Orders and chat messages are naturally documents; Atlas Vector Search keeps RAG in the same database (Phase 3) | Postgres + pgvector: also fine; one fewer system to learn wins here |
+| Shipment embedded in the order | One shipment per order, always read together: one query answers WISMO | Separate `shipments` collection: an extra lookup on every question |
+| Returns as their own collection | Own lifecycle and approvals (Phase 5); can be several per order | Embedded array: grows unbounded and is awkward to update by status |
+| Stored `phone_digits` field | Phone lookup becomes an indexed exact match | Regex on `phone` at query time: slow, can't use an index well |
 | `seller_id` on every table now | Multi-tenancy is painful to add later (Phase 11) | Add it later: means migrating every table and query |
 | Deterministic seed (`Random(42)`, fixed `TODAY`) | Tests and evals see identical data every run | `date.today()`: answers about "late" orders change daily and evals flake |
-| `db.py` returns dicts | Agent tools and MCP server won't depend on SQLite | Return `sqlite3.Row`: leaks storage details everywhere |
+| `db.py` returns dicts without `_id` | Agent tools and MCP server won't depend on MongoDB; `ObjectId` isn't JSON-serialisable | Return raw documents: leaks `_id` into API responses and prompts |
 | Pricing in one module, with tests | One place to update prices; math is verified | Inline math in scripts: duplicated and untested |
-| Tests use a temp database | Never corrupt your dev data | Testing against `store/fake_store.db` |
+| Unit tests on mongomock, integration tests on Atlas | Unit tests are instant and offline; a few real tests catch what the fake can't (validators) | Every test on Atlas: slow, needs network, can clash with dev data |
 | Model ID from `.env` | Swap models without code changes (Phase 9) | Hard-coded model string |
 | Hand-written API call, no framework | You see exactly what is sent and returned | LangChain now: hides the request shape you need to learn |
 
@@ -123,6 +134,21 @@ Prevention: `.env` in `.gitignore`, `.env.example` with blank values. If it happ
 **12. Code from a tutorial fails with a 400 error.**
 The API changes. Examples: `temperature`, `budget_tokens` and assistant prefill are rejected on current models. Check current docs before copying old snippets, and pin SDK versions in `uv.lock`.
 
+**13. `TypeError: ObjectId is not JSON serializable` in an API response.**
+MongoDB adds an `_id` (`ObjectId`) to every document. Project it out (`{"_id": 0}`) in every read, and keep your own business IDs (`order_id`) with a unique index.
+
+**14. A query is slow once there are lakhs of orders.**
+Check it uses an index (`.explain()`). Index the fields you filter and sort on, in that order: `{customer_id: 1, created_at: -1}` serves "this customer's orders, newest first". From Phase 11, lead compound indexes with `seller_id`.
+
+**15. Someone writes `status: "Delivered"` or `amount_inr: "1299"`.**
+MongoDB accepts anything by default. Validate at the boundary (Pydantic models from Phase 1) and in the database (`$jsonSchema` validators), so bad data fails loudly.
+
+**16. Atlas connection times out.**
+Usually the network access list: Atlas blocks IPs it doesn't know. Add your current IP in Atlas, Security, Network Access. A wrong password gives an authentication error instead; special characters in the password must be URL-encoded in the URI.
+
+**17. One seller's query returns another seller's orders.**
+MongoDB has no row-level security. Every query must include `seller_id`; Phase 4 and 11 enforce this in the data-access layer and prove it with tests.
+
 ## 5. Issues faced while building, and how they were solved
 
 1. **The Mac's Python is 3.9.** The project needs 3.12 (modern type syntax, current libraries). Fix: `uv` downloads and pins Python 3.12 per project (`.python-version`), without touching the system Python.
@@ -130,23 +156,31 @@ The API changes. Examples: `temperature`, `budget_tokens` and assistant prefill 
 3. **The roadmap's stretch used `temperature`.** Opus 5.5 rejects `temperature` and `top_p`, and thinking can't be turned off. Fix: the stretch now compares effort `low` vs `high` with `--runs`. Lesson: course material and tutorials age fast in this field; trust current docs over memory.
 4. **Opus 5.5's default effort is `medium`, not `high`.** An unset value silently changes cost and quality between models. Fix: always set `effort` explicitly.
 5. **`python scripts/first_call.py` can't import `agent.pricing`.** Running a file directly puts only its own folder on the import path. Fix: run as a module, `python -m scripts.first_call`, from the project root.
-6. **SQLite and FastAPI threads.** FastAPI runs sync endpoints in a thread pool, and a SQLite connection can't be shared across threads. Fix: open one connection per request, close it in `finally`.
+6. **Switching from SQLite to MongoDB mid-phase.** The first version used SQLite; MongoDB was chosen as the single database for the whole project. Fix: kept `store/db.py`'s function names and the seed's random-number order, so callers barely changed and the data is identical (ORD-1012 is still Priya's Ekart kurta, same AWB). Lesson: a thin data-access layer makes a database swap cheap.
 7. **Making tricky seed data on purpose.** Random data rarely produces the edge cases an agent must handle. Fix: the seed forces them (every 4th shipped order is late; some customers get several orders), and tests assert they exist, so a future seed change can't silently remove them.
 8. **The SDK is built on `httpx2`, not `httpx`.** Mixing the two breaks custom HTTP clients. We only use `httpx` for FastAPI's test client, which is separate.
-9. **Prices change.** The pricing table was current as of November 2026. Fix: one module, one link to the pricing page, and tests on the math.
+9. **mongomock can't run `$jsonSchema` validators.** Creating a collection with a validator raises `NotImplementedError` in the fake. Fix: `ensure_schema(db, validators=False)` in unit tests; integration tests on real Atlas prove the validator rejects a bad status.
+10. **Dates in MongoDB.** BSON has datetimes, not dates, and drivers return naive datetimes by default. Fix: store UTC midnight for each date and create the client with `tz_aware=True`, so comparisons never mix naive and aware times.
+11. **`insert_many` mutates your dicts.** PyMongo adds `_id` to each dict you insert. Fix: insert copies, so `build_documents()` stays pure and comparable.
+12. **API calls go through a company LiteLLM gateway.** `ANTHROPIC_BASE_URL` in `.env` points the SDK at a LiteLLM proxy instead of api.anthropic.com. It worked unchanged (same SDK, same parameters), but the response had no Anthropic `request-id` header, so the script printed `request_id=None`. Fix: read headers via `with_raw_response` and fall back to `x-litellm-call-id`. Gateway model names can also be aliases set by the LiteLLM admin, so cost lookup tries the reported name, then the configured one, and prints "cost unknown" rather than crashing (`estimate_cost_usd`). Lessons: a gateway is a real architecture choice (Phase 9 covers it); our computed cost is list price, while the gateway may bill differently; check gateway support before relying on newer API features.
+13. **Atlas said `bad auth : authentication failed`.** The server was reachable, so the network access list was fine; the URI format was valid (checked without printing it). That leaves the credentials: the database user's name or password doesn't match. Common causes: using your Atlas account login instead of a database user, a password changed after copying the URI, or a user created less than a minute ago.
+14. **Prices change.** The pricing table was current as of November 2026. Fix: one module, one link to the pricing page, and tests on the math.
 
 ## 6. Exit criteria
 
-- [x] `pytest` runs green: 19 passed
-- [ ] A script prints an answer plus its token count and rupee cost: wiring verified with a fake key; needs your real key
+- [x] `pytest` runs green: 22 passed (3 integration tests skipped until `MONGODB_URI` is set)
+- [x] A script prints an answer plus its token count and rupee cost: ₹0.41 at low effort, ₹0.69 at high
 - [x] The fake store returns any order by ID: tested for all 50 orders, plus loose typing and unknown IDs
 
 ### Your first real run (fill in)
 
 | Run | Effort | Input tokens | Output tokens | Cost (₹) | Latency (s) | Did it guess the delivery date? |
 | --- | --- | --- | --- | --- | --- | --- |
-| 1 | low | | | | | |
-| 2 | high | | | | | |
+| 1 | low | 153 | 209 | 0.41 | 3.1 | No: said it can't see orders, suggested the tracking link |
+| 2 | high | 153 | 378 | 0.69 | 5.1 | No: same answer, more words |
+| 3 | low (COD question) | 143 | 164 | 0.33 | 2.2 | No: asked for pincode and order value instead of inventing the ₹49 fee |
+
+What this shows: on a simple question, `high` effort spent 1.8x the output tokens, 1.7x the cost and 1.65x the latency for no better answer. Start at `low` and raise effort only where an eval proves it helps. Note that input was only about 150 tokens; output (including hidden thinking) dominated the cost here. In Phase 1 the system prompt and history make input grow fast.
 
 ## 7. Check your understanding
 
@@ -154,14 +188,16 @@ The API changes. Examples: `temperature`, `budget_tokens` and assistant prefill 
 2. Why is `TODAY` fixed in `store/seed.py` instead of using `date.today()`?
 3. The model answers "Your order will arrive tomorrow" with no tools. What went wrong, and which two defences stop it?
 4. What does `stop_reason == "max_tokens"` mean, and what do you change?
-5. Why do we return dicts from `store/db.py` instead of SQLite rows?
+5. Why do we return dicts without `_id` from `store/db.py`?
+6. Why is the shipment embedded in the order, but returns kept in their own collection?
 
 ## 8. Commands
 
 ```bash
 uv sync                                   # install everything
-uv run python -m store.seed               # (re)create the fake store
-uv run pytest -q                          # run tests
+uv run python -m store.seed               # (re)create the fake store in Atlas (needs MONGODB_URI)
+uv run pytest -q                          # unit tests (in-memory MongoDB)
+uv run pytest -m integration -q           # integration tests against Atlas
 uv run ruff check . && uv run ruff format .
 uv run uvicorn app.main:app --reload      # then open http://127.0.0.1:8000/docs
 uv run python -m scripts.first_call       # needs ANTHROPIC_API_KEY in .env

@@ -1,20 +1,23 @@
+import mongomock
 import pytest
 
-from store import db
+from app.main import app, store_db
 from store.seed import seed
 
 
 @pytest.fixture
-def store_path(tmp_path, monkeypatch):
-    """A freshly seeded store in a temp file, so tests never touch your dev database."""
-    path = str(tmp_path / "test_store.db")
-    seed(path)
-    monkeypatch.setenv("STORE_DB_PATH", path)
-    return path
+def mongo_db():
+    """A freshly seeded in-memory MongoDB (mongomock): fast, free, offline, never touches Atlas."""
+    client = mongomock.MongoClient(tz_aware=True)
+    database = client["seller_support_test"]
+    seed(database, validators=False)  # mongomock can't run $jsonSchema validators
+    yield database
+    client.close()
 
 
 @pytest.fixture
-def conn(store_path):
-    connection = db.connect(store_path)
-    yield connection
-    connection.close()
+def api_db(mongo_db):
+    """Point the FastAPI app at the in-memory database for one test."""
+    app.dependency_overrides[store_db] = lambda: mongo_db
+    yield mongo_db
+    app.dependency_overrides.clear()

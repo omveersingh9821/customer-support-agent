@@ -46,3 +46,15 @@ def cost_usd(model: str, usage) -> float:
         + (getattr(usage, "cache_read_input_tokens", 0) or 0) * price.cache_read
         + (getattr(usage, "cache_creation_input_tokens", 0) or 0) * price.cache_write
     )
+
+
+def estimate_cost_usd(usage, *models: str) -> float | None:
+    """Cost using the first model name we have a price for, or None if none match.
+
+    Through a LiteLLM gateway the model name can be an alias (e.g. "support-opus"), so
+    callers pass both the name the response reports and the name they configured.
+    """
+    for model in models:
+        if model in PRICES:
+            return cost_usd(model, usage)
+    return None

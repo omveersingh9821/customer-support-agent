@@ -20,7 +20,7 @@ import time
 import anthropic
 from dotenv import load_dotenv
 
-from agent.pricing import cost_usd
+from agent.pricing import estimate_cost_usd
 
 SYSTEM_PROMPT = (
     "You are the customer support assistant for Desi Threads, an Indian online clothing store. "
@@ -40,7 +40,9 @@ def ask(client: anthropic.Anthropic, model: str, effort: str, question: str):
         # If a safety classifier declines, the API retries on a fallback model in the same call.
         extra = {"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"}
     start = time.perf_counter()
-    response = client.beta.messages.create(
+    # with_raw_response gives us the HTTP headers too. Direct to Anthropic you get a request-id
+    # (quote it to support); through a LiteLLM gateway you get the gateway's call id instead.
+    raw = client.beta.messages.with_raw_response.create(
         model=model,
         max_tokens=16000,  # a ceiling, not a target: you pay only for tokens generated
         system=SYSTEM_PROMPT,
@@ -48,24 +50,35 @@ def ask(client: anthropic.Anthropic, model: str, effort: str, question: str):
         output_config={"effort": effort},  # low | medium | high | xhigh | max
         **extra,
     )
-    return response, time.perf_counter() - start
+    response = raw.parse()
+    return (
+        response,
+        raw.headers.get("request-id") or raw.headers.get("x-litellm-call-id"),
+        time.perf_counter() - start,
+    )
 
 
-def print_result(response, latency_s: float, usd_to_inr: float) -> None:
+def print_result(
+    response, request_id: str | None, latency_s: float, usd_to_inr: float, model: str
+) -> float | None:
     if response.stop_reason == "refusal":
         print("Model declined:", getattr(response.stop_details, "category", None))
     text = "".join(block.text for block in response.content if block.type == "text")
-    usd = cost_usd(response.model, response.usage)
+    usd = estimate_cost_usd(response.usage, response.model, model)
     print(f"\nAnswer:\n{text}\n")
     print(
         f"model={response.model}  stop_reason={response.stop_reason}  "
-        f"latency={latency_s:.2f}s  request_id={response._request_id}"
+        f"latency={latency_s:.2f}s  request_id={request_id}"
     )
     print(
         f"tokens: input={response.usage.input_tokens} output={response.usage.output_tokens} "
         f"(output includes hidden thinking tokens)"
     )
-    print(f"cost: ${usd:.6f}  =  ₹{usd * usd_to_inr:.4f}")
+    if usd is None:
+        print(f"cost: unknown (no price for {response.model!r}; add it to agent/pricing.py)")
+    else:
+        print(f"cost: ${usd:.6f}  =  ₹{usd * usd_to_inr:.4f}")
+    return usd
 
 
 def main() -> int:
@@ -90,7 +103,7 @@ def main() -> int:
         if args.runs > 1:
             print(f"\n--- run {run} of {args.runs} ---")
         try:
-            response, latency = ask(client, model, args.effort, args.question)
+            response, request_id, latency = ask(client, model, args.effort, args.question)
         except anthropic.AuthenticationError:
             print("Authentication failed: set ANTHROPIC_API_KEY in .env (see .env.example).")
             return 1
@@ -103,8 +116,8 @@ def main() -> int:
         except anthropic.APIConnectionError:
             print("Network error: could not reach the API.")
             return 1
-        print_result(response, latency, usd_to_inr)
-        total_usd += cost_usd(response.model, response.usage)
+        usd = print_result(response, request_id, latency, usd_to_inr, model)
+        total_usd += usd or 0.0
 
     if args.runs > 1:
         print(f"\nTotal for {args.runs} runs: ${total_usd:.6f} = ₹{total_usd * usd_to_inr:.4f}")

@@ -8,14 +8,16 @@ delayed shipments, RTO, COD vs prepaid, sale and innerwear items (non-returnable
 deliveries inside and outside the 7-day return window, and customers with
 several open orders (so "where is my order?" is ambiguous).
 
-Run:  uv run python -m store.seed
+Run:  uv run python -m store.seed      (writes to MONGODB_URI / MONGODB_DB from .env)
 """
 
 import random
-import sys
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 
-from store.db import connect, db_path, init_schema
+from dotenv import load_dotenv
+from pymongo.database import Database
+
+from store.db import ensure_schema, get_db, phone_digits
 
 TODAY = date(2026, 12, 31)
 SELLER_ID = "desi-threads"
@@ -68,40 +70,53 @@ COURIERS = [("Delhivery", "DL"), ("Ekart", "EK"), ("Blue Dart", "BD"), ("Shadowf
 HUBS = ["Bhiwandi", "Gurugram", "Bengaluru", "Kolkata"]
 
 
-def seed(path: str | None = None) -> None:
+def as_dt(d: date) -> datetime:
+    """MongoDB stores datetimes, not dates: use UTC midnight of that day."""
+    return datetime(d.year, d.month, d.day, tzinfo=UTC)
+
+
+def build_documents() -> dict[str, list[dict]]:
+    """Pure function: the full store as documents, identical on every call. No database."""
     rng = random.Random(42)
-    conn = connect(path)
-    init_schema(conn)
-    for table in ("returns", "shipments", "orders", "customers", "sellers"):
-        conn.execute(f"DELETE FROM {table}")  # re-seeding gives a clean, identical store
+    sellers = [
+        {
+            "seller_id": SELLER_ID,
+            "name": "Desi Threads",
+            "support_tone": "warm, polite, concise",  # used by the system prompt in Phase 1
+            "languages": ["en", "hi"],
+        }
+    ]
 
-    conn.execute(
-        "INSERT INTO sellers VALUES (?, ?, ?, ?)",
-        (SELLER_ID, "Desi Threads", "warm, polite, concise", "en,hi"),
-    )
-
-    customer_ids = []
+    customers = []
     city_of = {}
     for i, (name, city, pincode) in enumerate(CUSTOMERS, start=1):
         cid = f"CUST-{i:03d}"
-        customer_ids.append(cid)
         city_of[cid] = city
         phone = f"+91 98{i:03d} {10000 + i * 137:05d}"
-        email = name.lower().replace(" ", ".") + "@example.com"
-        conn.execute(
-            "INSERT INTO customers VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (cid, SELLER_ID, name, phone, email, city, pincode),
+        customers.append(
+            {
+                "customer_id": cid,
+                "seller_id": SELLER_ID,
+                "name": name,
+                "phone": phone,
+                "phone_digits": phone_digits(phone),
+                "email": name.lower().replace(" ", ".") + "@example.com",
+                "city": city,
+                "pincode": pincode,
+            }
         )
+    customer_ids = [c["customer_id"] for c in customers]
 
     statuses = [s for s, n in STATUS_PLAN.items() for _ in range(n)]
     rng.shuffle(statuses)
 
+    orders = []
     for n, status in enumerate(statuses, start=1):
         order_id = f"ORD-{1000 + n}"
         # The first 3 customers get extra orders: ambiguous "where is my order?" cases.
         customer_id = customer_ids[n % 3] if n % 4 == 0 else rng.choice(customer_ids)
         name, category, price = rng.choice(PRODUCTS)
-        on_sale = 1 if rng.random() < 0.25 else 0
+        on_sale = rng.random() < 0.25
         amount = int(price * 0.7) if on_sale else price
         payment = "cod" if rng.random() < 0.45 else "prepaid"
 
@@ -114,30 +129,28 @@ def seed(path: str | None = None) -> None:
             "cancelled": rng.randint(1, 10),
         }[status]
         created = TODAY - timedelta(days=age_days)
-        delivered_at = None
+        delivered = None
         if status == "delivered":
             # Spread deliveries so some are inside the 7-day return window, some outside.
-            delivered_at = (TODAY - timedelta(days=rng.randint(0, age_days - 3))).isoformat()
+            delivered = TODAY - timedelta(days=rng.randint(0, age_days - 3))
 
-        conn.execute(
-            "INSERT INTO orders VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                order_id,
-                SELLER_ID,
-                customer_id,
-                name,
-                category,
-                on_sale,
-                amount,
-                payment,
-                status,
-                created.isoformat(),
-                delivered_at,
-            ),
-        )
-
+        order = {
+            "order_id": order_id,
+            "seller_id": SELLER_ID,
+            "customer_id": customer_id,
+            "product_name": name,
+            "category": category,
+            "on_sale": on_sale,
+            "amount_inr": amount,
+            "payment_mode": payment,
+            "status": status,
+            "created_at": as_dt(created),
+            "delivered_at": as_dt(delivered) if delivered else None,
+            "shipment": None,  # placed and cancelled orders never shipped
+        }
+        orders.append(order)
         if status in ("placed", "cancelled"):
-            continue  # no shipment yet / never shipped
+            continue
 
         courier, prefix = rng.choice(COURIERS)
         awb = f"{prefix}{rng.randint(10**9, 10**10 - 1)}"
@@ -146,48 +159,53 @@ def seed(path: str | None = None) -> None:
             # Every 4th shipped order is late: its ETA is already in the past.
             late = n % 4 == 1
             eta = TODAY - timedelta(days=1) if late else TODAY + timedelta(days=rng.randint(1, 4))
-            row = ("in_transit", rng.choice(HUBS), TODAY - timedelta(days=1), eta)
+            ship = ("in_transit", rng.choice(HUBS), TODAY - timedelta(days=1), eta)
         elif status == "out_for_delivery":
-            row = ("out_for_delivery", city, TODAY, TODAY)
+            ship = ("out_for_delivery", city, TODAY, TODAY)
         elif status == "delivered":
-            row = ("delivered", city, date.fromisoformat(delivered_at), None)
+            ship = ("delivered", city, delivered, None)
         else:  # rto
-            row = ("rto_in_transit", rng.choice(HUBS), TODAY - timedelta(days=2), None)
-        ship_status, scan_city, scan_at, eta = row
-        conn.execute(
-            "INSERT INTO shipments VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (
-                awb,
-                order_id,
-                courier,
-                ship_status,
-                scan_city,
-                scan_at.isoformat(),
-                eta.isoformat() if eta else None,
-            ),
-        )
+            ship = ("rto_in_transit", rng.choice(HUBS), TODAY - timedelta(days=2), None)
+        ship_status, scan_city, scan_at, eta = ship
+        order["shipment"] = {
+            "awb": awb,
+            "courier": courier,
+            "status": ship_status,
+            "last_scan_city": scan_city,
+            "last_scan_at": as_dt(scan_at),
+            "eta": as_dt(eta) if eta else None,
+        }
 
     # A few existing returns, so "what's the status of my return?" has answers.
-    delivered = conn.execute(
-        "SELECT order_id, delivered_at FROM orders WHERE status = 'delivered' ORDER BY order_id"
-    ).fetchall()
-    for i, (order_id, delivered_at) in enumerate(delivered[:3], start=1):
-        conn.execute(
-            "INSERT INTO returns VALUES (?, ?, ?, ?, ?)",
-            (
-                f"RET-{i:03d}",
-                order_id,
-                ["size too small", "colour different", "damaged"][i - 1],
-                ["pending_approval", "approved", "refunded"][i - 1],
-                delivered_at,
-            ),
-        )
+    delivered_orders = sorted(
+        (o for o in orders if o["status"] == "delivered"), key=lambda o: o["order_id"]
+    )
+    returns = [
+        {
+            "return_id": f"RET-{i:03d}",
+            "seller_id": SELLER_ID,
+            "order_id": o["order_id"],
+            "reason": ["size too small", "colour different", "damaged"][i - 1],
+            "status": ["pending_approval", "approved", "refunded"][i - 1],
+            "created_at": o["delivered_at"],
+        }
+        for i, o in enumerate(delivered_orders[:3], start=1)
+    ]
 
-    conn.commit()
-    conn.close()
+    return {"sellers": sellers, "customers": customers, "orders": orders, "returns": returns}
+
+
+def seed(db: Database, validators: bool = True) -> None:
+    """Replace the store's contents with the seeded documents."""
+    ensure_schema(db, validators=validators)
+    for name, docs in build_documents().items():
+        db[name].delete_many({})  # re-seeding gives a clean, identical store
+        # insert_many adds an _id to each dict, so insert copies: keep our documents clean
+        db[name].insert_many([dict(d) for d in docs])
 
 
 if __name__ == "__main__":
-    target = sys.argv[1] if len(sys.argv) > 1 else db_path()
-    seed(target)
-    print(f"Seeded 50 orders into {target}")
+    load_dotenv()
+    database = get_db()
+    seed(database)
+    print(f"Seeded 50 orders into MongoDB database '{database.name}'")

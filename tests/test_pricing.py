@@ -2,7 +2,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.pricing import cost_usd
+from agent.pricing import cost_usd, estimate_cost_usd
 
 
 def usage(input_tokens=0, output_tokens=0, cache_read=0, cache_write=0):
@@ -45,3 +45,12 @@ def test_missing_cache_fields_count_as_zero():
 def test_unknown_model_fails_loudly():
     with pytest.raises(KeyError):
         cost_usd("some-unknown-model", usage(1, 1))
+
+
+def test_gateway_alias_falls_back_to_configured_model():
+    # LiteLLM may report an alias; the configured model name still finds the price
+    assert estimate_cost_usd(usage(1_000_000, 0), "support-opus", "claude-opus-5-5") == 4.0
+
+
+def test_unknown_alias_gives_none_instead_of_crashing():
+    assert estimate_cost_usd(usage(100, 10), "support-opus") is None

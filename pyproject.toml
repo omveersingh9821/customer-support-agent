@@ -7,6 +7,7 @@ dependencies = [
     "anthropic>=2.25.0",
     "fastapi>=0.170.9",
     "pydantic>=2.14.4",
+    "pymongo>=4.20.3",
     "python-dotenv>=1.2.5",
     "uvicorn[standard]>=0.58.0",
 ]
@@ -14,6 +15,7 @@ dependencies = [
 [dependency-groups]
 dev = [
     "httpx>=0.29.0",
+    "mongomock>=4.3.0",
     "pytest>=9.2.0",
     "ruff>=0.17.8",
 ]
@@ -28,3 +30,6 @@ select = ["E", "F", "I", "UP", "B"]
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
+markers = ["integration: needs a real MongoDB (MONGODB_URI)"]
+# Plain `pytest` stays offline; `pytest -m integration` runs the Atlas tests.
+addopts = "-m 'not integration'"

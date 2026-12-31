@@ -23,7 +23,7 @@ Rules of the road:
 1. Build the agent loop by hand first. Reach for a framework (Claude Agent SDK, LangGraph, OpenAI Agents SDK) only after you know what it hides. Here, LangChain comes in at the end of Phase 2 and LangGraph in Phase 5.
 2. Keep every phase shippable: a working demo at the end of each one.
 3. Write the eval case before the feature. From Phase 2 on, every bug becomes a test case.
-4. Start with a fake store (SQLite with seeded orders); swap in a real store API in Phase 4.
+4. Start with a fake store (MongoDB with seeded orders); swap in a real store API in Phase 4.
 
 ### Suggested stack
 
@@ -32,7 +32,7 @@ Rules of the road:
 | Language and API | Python 3.12, FastAPI, Pydantic | Best AI library support; typed tool schemas |
 | LLM | Claude API (Anthropic SDK) first; OpenAI and Gemini added in Phase 9 | Strong tool use; one provider keeps early phases simple |
 | Agent framework | LangChain v1 (end of Phase 2), LangGraph v1 (Phase 5) | LangChain for the standard tool loop; LangGraph for workflows that branch, pause and resume |
-| Database | Postgres with pgvector | One store for tenants, orders cache, chats and embeddings |
+| Database | MongoDB Atlas (pymongo), with Atlas Vector Search and Atlas Search | One database for tenants, fake store, chats, memory and policy embeddings; flexible documents fit orders and chat messages |
 | Cache and sessions | Redis | Conversation state, rate limits, job queues |
 | Tools protocol | MCP Python SDK | Store connectors as reusable MCP servers |
 | Frontend | Next.js chat widget and seller dashboard | Embeddable widget plus approval inbox |
@@ -45,7 +45,7 @@ Rules of the road:
 ```
 Shoppers                Agent service (FastAPI)                 Tools and models
 [Web widget] ──►   ┌──────────────────────────────────┐ ──► [Model router: Claude, OpenAI, Gemini]
-[WhatsApp]   ──►   │ Guardrails: input and output      │ ──► [Policy search (RAG): pgvector]
+[WhatsApp]   ──►   │ Guardrails: input and output      │ ──► [Policy search (RAG): Atlas Vector Search]
                    │ Agent loop: plan, call tools,     │ ──► [MCP store server: orders, returns, cancels]
                    │   check, reply                    │ ──► [MCP courier server: shipment tracking]
                    │ Memory and conversation state     │
@@ -73,7 +73,7 @@ Shoppers reach one agent service through any channel; the agent loop calls model
 
 1. `git init`, set up `uv`, ruff, pytest and a `.env` (never commit keys).
 2. Create the folder layout: `app/` (API), `agent/` (loop, prompts, tools), `store/` (fake store), `evals/`, `web/` (widget, later).
-3. Build the fake store in SQLite: `sellers`, `customers`, `orders`, `shipments`, `returns` tables; seed 50 orders across statuses (placed, shipped, out for delivery, delivered, RTO, cancelled) and payment modes (prepaid, COD).
+3. Build the fake store in MongoDB: `sellers`, `customers`, `orders` (shipment embedded), `returns` collections, with indexes and `$jsonSchema` validators; seed 50 orders across statuses (placed, shipped, out for delivery, delivered, RTO, cancelled) and payment modes (prepaid, COD).
 4. Write three sample policy docs for one seller as Markdown: returns, shipping, COD.
 5. Make your first API call from a script: send one question, print the answer, the token usage and the cost.
 
@@ -101,7 +101,7 @@ Shoppers reach one agent service through any channel; the agent loop calls model
 
 1. Write `agent/prompts/system.md` as a template with `{seller_name}`, `{tone}`, `{languages}`.
 2. Build `POST /chat` that takes `conversation_id` and `message`, loads history, calls the model and saves both turns.
-3. Store conversations in Postgres: `conversations`, `messages` (role, content, tokens, cost).
+3. Store conversations in MongoDB: a `conversations` collection and a `messages` collection (role, content, tokens, cost), indexed by `conversation_id` and time.
 4. Add streaming with SSE, and a minimal HTML page to test it.
 5. Support Hinglish: test replies to "mera order kab aayega?"
 
@@ -152,7 +152,7 @@ Shoppers reach one agent service through any channel; the agent loop calls model
 
 - Embeddings and vector similarity (cosine), and what they are bad at (exact numbers, negation)
 - Chunking strategies: by heading, fixed size with overlap; why policy docs suit heading-based chunks
-- Hybrid search: vector plus keyword (BM25 or Postgres full-text), merged with reciprocal rank fusion
+- Hybrid search: Atlas Vector Search plus Atlas Search (keyword, BM25), merged with reciprocal rank fusion
 - Reranking, top-k, and metadata filters (seller ID, doc type)
 - Retrieval as a tool (`search_policies`) versus stuffing everything in the prompt; when a small policy set fits in context and RAG is overkill
 - Grounding and citations: answer only from retrieved text, say "I'm not sure" otherwise
@@ -160,7 +160,7 @@ Shoppers reach one agent service through any channel; the agent loop calls model
 
 **Build**
 
-1. Ingestion pipeline: upload, parse (pypdf or unstructured), clean, chunk, embed, store in pgvector with `seller_id`.
+1. Ingestion pipeline: upload, parse (pypdf or unstructured), clean, chunk, embed, store in a MongoDB `policy_chunks` collection with `seller_id`; create an Atlas Vector Search index with `seller_id` as a filter field.
 2. Add `search_policies(query)` as a tool; the agent decides when to call it.
 3. Return chunks with source and section; prompt the model to cite them.
 4. Build a retrieval eval: 30 questions, each with the chunk that should come back; measure recall@5.
@@ -222,7 +222,7 @@ Return workflow: Return requested → Check eligibility → Eligible? (no → Ex
 
 1. Add write tools: `check_return_eligibility`, `create_return_request`, `cancel_order` (each creates a pending action, never executes directly).
 2. Build a `pending_actions` table and a seller approval inbox (web dashboard; later a WhatsApp message to the seller with Approve and Reject buttons).
-3. Model the return flow above as a LangGraph `StateGraph` with a Postgres checkpointer. Pause at the approval step with `interrupt()`; the seller's click resumes the same `thread_id`. The checkpoint holds workflow position, while `pending_actions` stays the business record the inbox reads.
+3. Model the return flow above as a LangGraph `StateGraph` with a MongoDB checkpointer (`langgraph-checkpoint-mongodb`; check the current package in the LangGraph docs). Pause at the approval step with `interrupt()`; the seller's click resumes the same `thread_id`. The checkpoint holds workflow position, while `pending_actions` stays the business record the inbox reads.
 4. On approval, execute the action via MCP and notify the customer in the same thread.
 5. Add `handoff_to_human(reason, summary)`; route the thread to an agent inbox and stop the bot from replying.
 6. Configurable auto-approve rules per seller, for example "auto-approve returns under 500 rupees within 7 days".
@@ -383,7 +383,7 @@ Return workflow: Return requested → Check eligibility → Eligible? (no → Ex
 
 **Learn**
 
-- Multi-tenancy: tenant ID on every row, row-level security in Postgres, per-tenant config and secrets
+- Multi-tenancy: `seller_id` on every document; MongoDB has no row-level security, so a data-access layer adds the `seller_id` filter to every query and tests prove it; per-tenant config and secrets
 - Onboarding UX for agents: preview chat, auto-generated test questions, a go-live checklist
 - Agent configuration as data: tone, languages, auto-approve rules, escalation contacts, business hours
 - Production operations: background workers, queues, autoscaling, backups, incident runbooks
@@ -393,8 +393,8 @@ Return workflow: Return requested → Check eligibility → Eligible? (no → Ex
 
 1. Seller onboarding wizard: sign up, upload policies, connect store (OAuth), connect WhatsApp, set tone and rules.
 2. Auto-generate 20 test questions from the seller's own policies and orders; show pass or fail before go-live.
-3. Row-level security and per-tenant secrets; a tenant-isolation test suite.
-4. Deploy with Docker: API, worker, Postgres, Redis; staging and production; secrets in a manager.
+3. Tenant scoping enforced in the data-access layer (no query without `seller_id`), compound indexes led by `seller_id`, per-tenant secrets; a tenant-isolation test suite.
+4. Deploy with Docker: API and worker containers, MongoDB Atlas (dedicated tier), Redis; staging and production; secrets in a manager.
 5. Usage metering, spend caps and alerts per seller.
 6. Pilot with 3 to 5 real sellers; track resolution rate weekly.
 
@@ -433,5 +433,6 @@ Return workflow: Return requested → Check eligibility → Eligible? (no → Ex
 - [Model Context Protocol](https://modelcontextprotocol.io)
 - [OWASP Top 10 for LLM applications](https://owasp.org/www-project-top-10-for-large-language-model-applications/)
 - [WhatsApp Cloud API](https://developers.facebook.com/docs/whatsapp/cloud-api)
-- [pgvector](https://github.com/pgvector/pgvector)
+- [Atlas Vector Search](https://www.mongodb.com/docs/atlas/atlas-vector-search/): vector and hybrid search inside MongoDB
+- [PyMongo](https://pymongo.readthedocs.io/): the Python driver
 - [Langfuse](https://langfuse.com/docs)
