@@ -1,6 +1,6 @@
 # Phase 0 notes: foundations and setup
 
-Phase 0 produced a working Python 3.12 project, a deterministic fake store with 50 orders, three seller policies, a FastAPI service that returns any order by ID, a first-call script that prints answer, tokens and rupee cost, and 22 passing tests. The store runs on MongoDB (Atlas in development, an in-memory fake in tests). Open item: fix the Atlas database user credentials, then seed Atlas and run the integration tests.
+Phase 0 produced a working Python 3.12 project, a deterministic fake store with 50 orders, three seller policies, a FastAPI service that returns any order by ID, a first-call script that prints answer, tokens and rupee cost, and 22 passing tests. The store runs on MongoDB (Atlas in development, an in-memory fake in tests). Atlas is connected and seeded; all exit criteria pass. A local test console UI lets you exercise everything from a browser.
 
 ## 1. What we built
 
@@ -163,10 +163,24 @@ MongoDB has no row-level security. Every query must include `seller_id`; Phase 4
 10. **Dates in MongoDB.** BSON has datetimes, not dates, and drivers return naive datetimes by default. Fix: store UTC midnight for each date and create the client with `tz_aware=True`, so comparisons never mix naive and aware times.
 11. **`insert_many` mutates your dicts.** PyMongo adds `_id` to each dict you insert. Fix: insert copies, so `build_documents()` stays pure and comparable.
 12. **API calls go through a company LiteLLM gateway.** `ANTHROPIC_BASE_URL` in `.env` points the SDK at a LiteLLM proxy instead of api.anthropic.com. It worked unchanged (same SDK, same parameters), but the response had no Anthropic `request-id` header, so the script printed `request_id=None`. Fix: read headers via `with_raw_response` and fall back to `x-litellm-call-id`. Gateway model names can also be aliases set by the LiteLLM admin, so cost lookup tries the reported name, then the configured one, and prints "cost unknown" rather than crashing (`estimate_cost_usd`). Lessons: a gateway is a real architecture choice (Phase 9 covers it); our computed cost is list price, while the gateway may bill differently; check gateway support before relying on newer API features.
-13. **Atlas said `bad auth : authentication failed`.** The server was reachable, so the network access list was fine; the URI format was valid (checked without printing it). That leaves the credentials: the database user's name or password doesn't match. Common causes: using your Atlas account login instead of a database user, a password changed after copying the URI, or a user created less than a minute ago.
+13. **Atlas said `bad auth : authentication failed`.** The server was reachable, so the network access list was fine; the URI format was valid (checked without printing it). That leaves the credentials: the database user's name or password didn't match. Fixed by correcting the database user's credentials in `.env`; the integration tests then passed. Common causes: using your Atlas account login instead of a database user, a password changed after copying the URI, or a user created less than a minute ago.
 14. **Prices change.** The pricing table was current as of November 2026. Fix: one module, one link to the pricing page, and tests on the math.
 
-## 6. Exit criteria
+## 6. Test console UI
+
+`uv run uvicorn app.main:app --reload`, then open http://127.0.0.1:8000/. One page, served by the same FastAPI app (`web/console/index.html`, no build step):
+
+| Tab | What you can test |
+| --- | --- |
+| Header | Store and LLM status: Atlas or in-memory, order count, model, gateway host. Never shows keys. |
+| Orders | Scenario counts (late shipments, COD, return window), search and filters, order detail with customer, shipment and returns, "Ask Claude about this order" |
+| Customer lookup | Phone normalisation (`+91 98001 10137`, `09800110137`, `98001-10137` all find Priya) and multi-order customers |
+| Ask Claude | Preset scenarios (WISMO, COD fee, sale return, late order, prompt injection, off-topic), effort picker, answer with tokens, ₹ cost, latency, call ID; a session table to compare runs |
+| Store tools | Returns list, re-seed button, connection details, link to `/docs` |
+
+Design notes: the Claude call moved to `agent/llm.py`, shared by the CLI and the UI. MongoDB errors come back as readable 503s instead of crashes. All database and model text is inserted with `textContent`, so a malicious product name or model answer can't run script in the page. Without Atlas, `STORE_BACKEND=memory` runs the UI on a seeded in-memory store.
+
+## 7. Exit criteria
 
 - [x] `pytest` runs green: 22 passed (3 integration tests skipped until `MONGODB_URI` is set)
 - [x] A script prints an answer plus its token count and rupee cost: ₹0.41 at low effort, ₹0.69 at high
@@ -182,7 +196,7 @@ MongoDB has no row-level security. Every query must include `seller_id`; Phase 4
 
 What this shows: on a simple question, `high` effort spent 1.8x the output tokens, 1.7x the cost and 1.65x the latency for no better answer. Start at `low` and raise effort only where an eval proves it helps. Note that input was only about 150 tokens; output (including hidden thinking) dominated the cost here. In Phase 1 the system prompt and history make input grow fast.
 
-## 7. Check your understanding
+## 8. Check your understanding
 
 1. Why does a 10-turn chat cost more per turn at turn 10 than at turn 1?
 2. Why is `TODAY` fixed in `store/seed.py` instead of using `date.today()`?
@@ -191,7 +205,7 @@ What this shows: on a simple question, `high` effort spent 1.8x the output token
 5. Why do we return dicts without `_id` from `store/db.py`?
 6. Why is the shipment embedded in the order, but returns kept in their own collection?
 
-## 8. Commands
+## 9. Commands
 
 ```bash
 uv sync                                   # install everything
@@ -199,7 +213,8 @@ uv run python -m store.seed               # (re)create the fake store in Atlas (
 uv run pytest -q                          # unit tests (in-memory MongoDB)
 uv run pytest -m integration -q           # integration tests against Atlas
 uv run ruff check . && uv run ruff format .
-uv run uvicorn app.main:app --reload      # then open http://127.0.0.1:8000/docs
+uv run uvicorn app.main:app --reload      # test console: http://127.0.0.1:8000/  API docs: /docs
+STORE_BACKEND=memory uv run uvicorn app.main:app --reload   # same, without Atlas
 uv run python -m scripts.first_call       # needs ANTHROPIC_API_KEY in .env
 uv run python -m scripts.first_call --runs 5 --effort high   # stretch
 ```

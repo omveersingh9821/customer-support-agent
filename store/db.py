@@ -23,6 +23,8 @@ Phase 2, the MCP server in Phase 4) never depend on MongoDB types.
 """
 
 import os
+import re
+from datetime import timedelta
 from functools import lru_cache
 
 from pymongo import ASCENDING, DESCENDING, MongoClient
@@ -84,8 +86,39 @@ def get_client() -> MongoClient:
     return MongoClient(uri, tz_aware=True, serverSelectionTimeoutMS=5000, appname="seller-support")
 
 
+def backend() -> str:
+    """'atlas' (default, real MongoDB via MONGODB_URI) or 'memory' (seeded in-memory fake)."""
+    return os.getenv("STORE_BACKEND", "atlas").lower()
+
+
+@lru_cache(maxsize=1)
+def _memory_db() -> Database:
+    # Local demo mode: an in-memory MongoDB (mongomock, a dev dependency), seeded once.
+    # Data resets when the process restarts. Never use this in production.
+    import mongomock
+
+    from store.seed import seed
+
+    database = mongomock.MongoClient(tz_aware=True)[DEFAULT_DB_NAME]
+    seed(database, validators=False)
+    return database
+
+
 def get_db() -> Database:
+    if backend() == "memory":
+        return _memory_db()
     return get_client()[os.getenv("MONGODB_DB", DEFAULT_DB_NAME)]
+
+
+def is_real_mongo(database: Database) -> bool:
+    """True for a real MongoDB server; False for the in-memory fake (mongomock)."""
+    return isinstance(database.client, MongoClient)
+
+
+def ping(database: Database) -> None:
+    """Raise if the database can't be reached or rejects our credentials."""
+    if is_real_mongo(database):
+        database.client.admin.command("ping")
 
 
 def ensure_schema(db: Database, validators: bool = True) -> None:
@@ -131,3 +164,50 @@ def list_orders_for_customer(db: Database, customer_id: str) -> list[dict]:
 
 def find_customer_by_phone(db: Database, phone: str) -> dict | None:
     return db.customers.find_one({"phone_digits": phone_digits(phone)}, NO_ID)
+
+
+def list_orders(
+    db: Database,
+    status: str | None = None,
+    payment_mode: str | None = None,
+    search: str | None = None,
+    limit: int = 100,
+) -> list[dict]:
+    """Orders for the test console, newest first, with the customer's name attached."""
+    query: dict = {}
+    if status:
+        query["status"] = status
+    if payment_mode:
+        query["payment_mode"] = payment_mode
+    names = {
+        c["customer_id"]: c["name"] for c in db.customers.find({}, {"customer_id": 1, "name": 1})
+    }
+    if search:
+        term = search.strip().lower()
+        matching_customers = [cid for cid, name in names.items() if term in name.lower()]
+        query["$or"] = [
+            {"order_id": {"$regex": re.escape(term), "$options": "i"}},
+            {"customer_id": {"$in": matching_customers}},
+        ]
+    orders = list(db.orders.find(query, NO_ID).sort("created_at", -1).limit(limit))
+    for order in orders:
+        order["customer_name"] = names.get(order["customer_id"])
+    return orders
+
+
+def store_summary(db: Database, today) -> dict:
+    """Counts of the scenarios the seed builds in, so the console can show them."""
+    window_start = today - timedelta(days=7)
+    return {
+        "orders": db.orders.count_documents({}),
+        "customers": db.customers.count_documents({}),
+        "returns": db.returns.count_documents({}),
+        "by_status": {s: db.orders.count_documents({"status": s}) for s in ORDER_STATUSES},
+        "cod": db.orders.count_documents({"payment_mode": "cod"}),
+        "late_shipments": db.orders.count_documents(
+            {"shipment.status": "in_transit", "shipment.eta": {"$lt": today}}
+        ),
+        "delivered_in_return_window": db.orders.count_documents(
+            {"delivered_at": {"$gte": window_start}}
+        ),
+    }
