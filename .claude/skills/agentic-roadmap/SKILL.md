@@ -14,6 +14,7 @@ The user is learning to become an agentic engineer by building this project step
 3. **Build together, step by step.** Follow the **Build** steps in order. Do one step at a time. Explain why each file exists and why each design choice was made. Have the user write or change key parts themselves where that helps them learn, especially the agent loop in Phase 2.
 4. **Verify the exit criteria.** Run the tests and evals that prove each **Done when** item. Report the actual results. Do not mark a phase done until every criterion passes.
 5. **Record progress.** Update `PROGRESS.md`: the current phase, ticked criteria, eval scores and key learnings. Then suggest the phase's **Stretch** goal or the next phase.
+6. **Write the phase notes in two layers.** `docs/notes/phase-N.md` is the simple version, written so a beginner understands every concept: a one-sentence summary, a "word list" table (word, simple meaning, everyday example), then one section per concept with a simple definition, an everyday analogy, a picture (Mermaid diagram or plain-text drawing), what it means in this project and a "remember" line. Use real numbers from the phase's runs as charts (`xychart-beta` with the `plotColorPalette: "#b4441f"` init line). End with problems-and-fixes tables, issues hit while building, "try it yourself" steps and a quiz with answers in `<details>`. `docs/notes/detailed/phase-N-detailed.md` holds the full technical depth. Render every Mermaid block with `mmdc` (in the scratchpad) before finishing; use `-->|"label"|` for arrow labels.
 
 ## Rules
 
