@@ -1,0 +1,11 @@
+# secrets
+.env
+# local databases
+*.db
+*.sqlite3
+# python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
