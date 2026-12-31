@@ -63,35 +63,50 @@ def get_client() -> anthropic.Anthropic:
     return anthropic.Anthropic()
 
 
+def fallback_params(model: str) -> dict:
+    """If a safety classifier declines, the API retries on a fallback model in the same call."""
+    if model in FALLBACK_MODELS:
+        return {"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"}
+    return {}
+
+
+def as_llm_error(error: anthropic.APIError) -> LLMError:
+    """Turn an SDK exception into a message that is safe to show to a user."""
+    if isinstance(error, anthropic.AuthenticationError):
+        return LLMError("Authentication failed: check ANTHROPIC_API_KEY in .env")
+    if isinstance(error, anthropic.RateLimitError):
+        return LLMError("Rate limited even after automatic retries; wait and try again")
+    if isinstance(error, anthropic.APIStatusError):
+        return LLMError(f"API error {error.status_code}: {error.message}")
+    if isinstance(error, anthropic.APIConnectionError):
+        return LLMError("Network error: could not reach the API or gateway")
+    return LLMError(f"API error: {error}")
+
+
+def request_id_from(headers) -> str | None:
+    # Direct to Anthropic you get a request-id (quote it to support);
+    # through LiteLLM you get the gateway's call id instead.
+    return headers.get("request-id") or headers.get("x-litellm-call-id")
+
+
 def ask(question: str, effort: str = "low", model: str | None = None) -> AskResult:
     if effort not in EFFORTS:
         raise LLMError(f"effort must be one of {', '.join(EFFORTS)}")
     model = model or configured_model()
-    extra = {}
-    if model in FALLBACK_MODELS:
-        # If a safety classifier declines, the API retries on a fallback model in the same call.
-        extra = {"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"}
 
     start = time.perf_counter()
     try:
-        # with_raw_response gives us the HTTP headers too. Direct to Anthropic you get a
-        # request-id (quote it to support); through LiteLLM you get the gateway's call id.
+        # with_raw_response gives us the HTTP headers too (for the request id).
         raw = get_client().beta.messages.with_raw_response.create(
             model=model,
             max_tokens=16000,  # a ceiling, not a target: you pay only for tokens generated
             system=SYSTEM_PROMPT,
             messages=[{"role": "user", "content": question}],
             output_config={"effort": effort},
-            **extra,
+            **fallback_params(model),
         )
-    except anthropic.AuthenticationError as e:
-        raise LLMError("Authentication failed: check ANTHROPIC_API_KEY in .env") from e
-    except anthropic.RateLimitError as e:
-        raise LLMError("Rate limited even after automatic retries; wait and try again") from e
-    except anthropic.APIStatusError as e:
-        raise LLMError(f"API error {e.status_code}: {e.message}") from e
-    except anthropic.APIConnectionError as e:
-        raise LLMError("Network error: could not reach the API or gateway") from e
+    except anthropic.APIError as e:
+        raise as_llm_error(e) from e
     latency = time.perf_counter() - start
 
     response = raw.parse()
@@ -110,5 +125,5 @@ def ask(question: str, effort: str = "low", model: str | None = None) -> AskResu
         cost_usd=usd,
         cost_inr=None if usd is None else usd * usd_to_inr(),
         latency_s=round(latency, 2),
-        request_id=raw.headers.get("request-id") or raw.headers.get("x-litellm-call-id"),
+        request_id=request_id_from(raw.headers),
     )

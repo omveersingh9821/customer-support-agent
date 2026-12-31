@@ -1,30 +1,32 @@
 """FastAPI service: the fake store API plus a local test console.
 
 Run:   uv run uvicorn app.main:app --reload
-Open:  http://127.0.0.1:8000/          (test console UI)
+Open:  http://127.0.0.1:8000/          (test console UI: chat, orders, Ask Claude, tools)
        http://127.0.0.1:8000/docs      (interactive API docs)
 
 No Atlas yet?  STORE_BACKEND=memory uv run uvicorn app.main:app --reload
 """
 
+import json
 import os
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import urlparse
 
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from pymongo.database import Database
 from pymongo.errors import PyMongoError
 
-from agent import llm
-from store import db
+from agent import chat, llm
+from store import chats, db
 from store.seed import TODAY, as_dt, seed
 
 load_dotenv()
-app = FastAPI(title="Seller Support Agent", version="0.1.0")
+app = FastAPI(title="Seller Support Agent", version="0.2.0")
 CONSOLE_HTML = Path(__file__).resolve().parent.parent / "web" / "console" / "index.html"
 
 
@@ -90,6 +92,7 @@ def status() -> dict:
             "gateway": bool(base_url),
             "key_set": bool(os.getenv("ANTHROPIC_API_KEY")),
             "efforts": list(llm.EFFORTS),
+            "usd_to_inr": llm.usd_to_inr(),
         },
         "today": TODAY.isoformat(),
     }
@@ -158,3 +161,73 @@ def ask_claude(body: AskRequest) -> dict:
         return llm.ask(body.question, body.effort).to_dict()
     except llm.LLMError as e:
         raise HTTPException(status_code=502, detail=str(e)) from e
+
+
+# ---------------------------------------------------------------- chat (Phase 1)
+
+
+class ChatRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=2000)
+    conversation_id: str | None = None  # omit to start a new conversation
+    seller_id: str = chat.DEFAULT_SELLER
+
+
+def _chat_error(e: Exception) -> HTTPException:
+    if isinstance(e, chat.ChatError):
+        return HTTPException(status_code=e.status, detail=str(e))
+    return HTTPException(status_code=502, detail=str(e))  # llm.LLMError
+
+
+@app.post("/chat")
+def chat_once(body: ChatRequest, database: StoreDB) -> dict:
+    """One turn, whole reply at once. Handy for scripts and tests."""
+    try:
+        return chat.run_turn(database, body.message, body.conversation_id, body.seller_id)
+    except (chat.ChatError, llm.LLMError) as e:
+        raise _chat_error(e) from e
+
+
+def _sse(event: dict) -> str:
+    # Server-sent events: "event: <name>" and "data: <json>", then a blank line.
+    return f"event: {event['type']}\ndata: {json.dumps(event, default=str)}\n\n"
+
+
+@app.post("/chat/stream")
+def chat_stream(body: ChatRequest, database: StoreDB) -> StreamingResponse:
+    """One turn, streamed word by word as server-sent events: start, delta..., done."""
+    events = chat.stream_reply(database, body.message, body.conversation_id, body.seller_id)
+    try:
+        # Run up to the first event now, so "conversation not found" is a normal 404,
+        # not an error hidden inside a 200 stream.
+        first = next(events)
+    except (chat.ChatError, llm.LLMError) as e:
+        raise _chat_error(e) from e
+
+    def body_stream() -> Iterator[str]:
+        yield _sse(first)
+        try:
+            for event in events:
+                yield _sse(event)
+        except (chat.ChatError, llm.LLMError, PyMongoError) as e:
+            # Headers are already sent, so errors travel as an event the page can show.
+            yield _sse({"type": "error", "detail": str(e)})
+
+    return StreamingResponse(
+        body_stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.get("/api/conversations")
+def list_conversations(database: StoreDB, seller_id: str | None = None) -> list[dict]:
+    return chats.list_conversations(database, seller_id)
+
+
+@app.get("/api/conversations/{conversation_id}")
+def get_conversation(conversation_id: str, database: StoreDB) -> dict:
+    conversation = chats.get_conversation(database, conversation_id)
+    if conversation is None:
+        raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
+    conversation["messages"] = chats.get_messages(database, conversation_id)
+    return conversation
