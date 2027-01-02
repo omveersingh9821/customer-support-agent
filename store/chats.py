@@ -45,6 +45,12 @@ from pymongo.database import Database
 NO_ID = {"_id": 0}
 
 
+def mask_obj(value):
+    from agent.guards import mask_obj as _mask
+
+    return _mask(value)
+
+
 def now() -> datetime:
     return datetime.now(UTC)
 
@@ -166,7 +172,7 @@ def save_trace(db: Database, conversation: dict, turn: int, end: str, trace: lis
             "seller_id": conversation["seller_id"],
             "turn": turn,
             "end": end,
-            "steps": trace,
+            "steps": mask_obj(trace),  # traces are logs: no raw phones or addresses
             "created_at": now(),
         }
     )

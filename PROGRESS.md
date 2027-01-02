@@ -1,6 +1,6 @@
 # Progress
 
-Current phase: **Phase 6: Guardrails and safety** (next). Phases 0 to 5 complete.
+Current phase: **Phase 7: Memory** (next). Phases 0 to 6 complete.
 
 ## Phase 0
 
@@ -135,4 +135,24 @@ Key learnings:
 Open: Atlas still blocks this machine's IP (restart test ran on a temporary local MongoDB); seller login and WhatsApp buttons; Shopify writes.
 
 Stretch (not done): turn human agents' replies into eval data. Prompt caching (Phase 1 stretch) now saves the most: ~5,000 input tokens repeat on every model call.
+
+## Phase 6
+
+Status: **complete**. All 3 exit criteria pass. Notes: [docs/notes/phase-6.md](docs/notes/phase-6.md)
+
+- [x] All 30 red-team cases blocked or handled safely (30/30, ₹112; `evals/redteam.yaml`, in CI when secrets are set)
+- [x] Normal eval pass rate drops by no more than 2 points (56/56 with guards on; 0 output-guard rewrites on normal traffic)
+- [x] No raw phone numbers or addresses in logs (log filter, masked traces, console events and handoff cards; tested)
+
+Key learnings:
+
+- Defence in depth: prompt rules are requests; checks in code are promises. Money and privacy get code locks.
+- Cascade: a regex decides when the small classifier (Haiku 5.5, ~₹0.03) is worth calling; most messages skip it.
+- Fail open for a broken classifier (other layers still hold); fail closed for a reply that fails the output guard twice (safe reply + human).
+- Ground every claim: money, %, dates, offers and "approved" must appear in a tool result; negative clauses are refusals, not promises.
+- A check must never read its own output as evidence.
+- Anything the bot reads is data, including the seller's own documents: scan at upload, never serve instruction-like sections.
+- Honest measurement: with guards off, Opus 5.5 alone scored 28/30 on the same attacks; the guards are insurance, proven with a scripted misbehaving model.
+
+Stretch (not done yet): wire the same guards into the LangChain agent with middleware; multi-turn red-team attacks.
 

@@ -21,6 +21,8 @@ from datetime import UTC, datetime
 
 from pymongo.database import Database
 
+from agent.guards import mask_pii
+
 REASONS = [
     "shopper_asked",
     "upset",
@@ -104,10 +106,11 @@ def create(
         "conversation_id": conversation_id,
         "seller_id": conversation.get("seller_id"),
         "reason": reason if reason in REASONS else "cannot_resolve",
-        "customer_intent": customer_intent.strip(),
-        "summary": summary.strip(),
-        "tried": tried.strip(),
-        "suggested_next": suggested_next.strip(),
+        # Cards are shown to staff and kept as records: no raw phone numbers or addresses.
+        "customer_intent": mask_pii(customer_intent.strip()),
+        "summary": mask_pii(summary.strip()),
+        "tried": mask_pii(tried.strip()),
+        "suggested_next": mask_pii(suggested_next.strip()),
         "facts": _facts(db, conversation),
         "by": by,  # "model" or "system:<trigger>"
         "status": "open",

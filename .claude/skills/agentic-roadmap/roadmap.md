@@ -267,6 +267,8 @@ Note (built): LangGraph 1.3 with `langgraph-checkpoint-mongodb` 0.5 (`MongoDBSav
 
 **Stretch:** measure the false-positive rate of the input guard on 200 real-looking customer messages.
 
+> **Build note (Phase 6):** guards live in `agent/guards.py` around the hand-written loop: input guard (secrets, fake system text, Haiku 5.5 classifier behind a regex cascade, fail open), output guard (money, %, dates, offers and approvals must appear in a tool result; one rewrite, then a human), PII masking on logs, traces and cards, and a policy-section scan at upload. Red-team: `evals/redteam.yaml` (30 cases) in CI. With guards off, Opus 5.5 alone scored 28/30, so measure guards with a scripted misbehaving model too.
+
 ## Phase 7: Memory (week 11)
 
 **Goal:** a returning customer is recognised ("Hi Priya, is this about your return from last week?"), long chats stay within the context window, and the seller's FAQs improve from past chats.

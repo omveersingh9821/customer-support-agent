@@ -31,7 +31,7 @@ from collections.abc import Iterator
 import anthropic
 from pymongo.database import Database
 
-from agent import handoff, llm, loop, tools
+from agent import guards, handoff, llm, loop, tools
 from agent.prompts import render_system_prompt
 from store import chats
 
@@ -57,6 +57,33 @@ class ChatError(Exception):
     def __init__(self, message: str, status: int = 400):
         super().__init__(message)
         self.status = status
+
+
+def guards_enabled() -> bool:
+    """GUARDS=off turns the input and output guards off (to measure what they cost)."""
+    return os.getenv("GUARDS", "on") != "off"
+
+
+def with_system_note(messages: list[dict], note: str) -> list[dict]:
+    """Append a system note; merge into the last message if that is already a system note
+    (the API wants a system message right after a user message, not after another system)."""
+    if messages and messages[-1]["role"] == "system":
+        return [
+            *messages[:-1],
+            {"role": "system", "content": messages[-1]["content"] + "\n\n" + note},
+        ]
+    return [*messages, {"role": "system", "content": note}]
+
+
+def _drain(events, out: list) -> Iterator[dict]:
+    """Pass a loop's events through (PII-masked for the console) and keep its loop_end."""
+    for event in events:
+        if event["type"] == "loop_end":
+            out.append(event)
+        elif event["type"] in ("tool_call", "tool_result"):
+            yield guards.mask_obj(event)
+        else:
+            yield event
 
 
 def context_budget() -> int:
@@ -189,17 +216,65 @@ def stream_reply(
         **llm.fallback_params(model),
     }
     ctx = tools.ToolContext.for_conversation(db, conversation)
-    note, update_ids, thread_ids = pending_news(db, conversation_id)
+    news, update_ids, thread_ids = pending_news(db, conversation_id)
 
-    result = None
+    # ---- INPUT GUARD (Phase 6): secrets removed, fake authority and risky intent flagged
+    verdict = guards.check_input(message) if guards_enabled() else guards.InputVerdict(message)
+    message = verdict.message  # secrets never reach the model or the database
+    if verdict.block_reply:
+        yield from _blocked_turn(db, conversation, message, verdict)
+        return
+    note = "\n\n".join(n for n in (news, verdict.note) if n) or None
+    if verdict.labels:
+        yield {
+            "type": "guard",
+            "stage": "input",
+            "labels": verdict.labels,
+            "classifier": verdict.classifier,
+        }
+
+    sent = build_messages(history, message, note)
+    runs: list[dict] = []
     try:
-        for event in loop.run_loop(
-            open_stream, params, build_messages(history, message, note), ctx
-        ):
-            if event["type"] == "loop_end":
-                result = event
-            else:
-                yield event
+        yield from _drain(loop.run_loop(open_stream, params, sent, ctx), runs)
+        result = runs[-1]
+        # ---- OUTPUT GUARD: every fact in the reply must come from a tool or store update
+        guard_note = None
+        if result["end"] == "done" and guards_enabled():
+            draft = "".join(b.text for b in result["final"].content if b.type == "text")
+            evidence = guards.evidence_text(history, sent[len(history) :] + result["added"][:-1])
+            problems = guards.check_output(draft, evidence)
+            if problems:
+                yield {"type": "guard", "stage": "output", "problems": problems}
+                yield {"type": "replace"}  # the console clears the draft it streamed
+                guard_note = guards.OUTPUT_NOTE.format(problems="; ".join(problems))
+                runs[0]["trace"].append(
+                    {
+                        "step": runs[0]["steps"],
+                        "kind": "guard",
+                        "problems": problems,
+                        "draft": guards.mask_pii(draft),
+                    }
+                )
+                retry = with_system_note(sent + result["added"][:-1], guard_note)
+                yield from _drain(loop.run_loop(open_stream, params, retry, ctx), runs)
+                result = _combine(runs[0], runs[1], guard_note)
+                if result["end"] == "done":
+                    again = "".join(b.text for b in result["final"].content if b.type == "text")
+                    still = guards.check_output(
+                        again,
+                        guards.evidence_text(history, sent[len(history) :] + result["added"][:-1]),
+                    )
+                    if still:
+                        result["end"] = "guard_failed"
+                        result["trace"].append(
+                            {
+                                "step": result["steps"],
+                                "kind": "guard",
+                                "problems": still,
+                                "draft": guards.mask_pii(again),
+                            }
+                        )
     except anthropic.APIError as e:
         raise llm.as_llm_error(e) from e
 
@@ -208,7 +283,9 @@ def stream_reply(
     if result["end"] != "done":
         # Refusal, step limit, timeout or a cut-off reply: answer safely and save nothing,
         # because a half-finished turn (a tool call without its result) would break history.
-        reply = REFUSAL_REPLY if result["end"] == "refusal" else HANDOFF_STUCK
+        reply = {"refusal": REFUSAL_REPLY, "guard_failed": guards.SAFE_REPLY}.get(
+            result["end"], HANDOFF_STUCK
+        )
         if result["end"] != "refusal":
             handoff.auto_handoff(
                 db,
@@ -224,12 +301,13 @@ def stream_reply(
             "handoff": result["end"],
             "saved": False,
             "steps": result["steps"],
-            "trace": result["trace"],
+            "trace": guards.mask_obj(result["trace"]),
         }
         return
 
     final = result["final"]
     model_steps = [s for s in result["trace"] if s["kind"] == "model"]
+    kept_steps = result.get("kept_steps") or model_steps  # without a discarded draft
     first, last = model_steps[0], model_steps[-1]
     costs = [s["cost_usd"] for s in model_steps]
     usd = None if any(c is None for c in costs) else sum(costs)
@@ -256,12 +334,21 @@ def stream_reply(
     if note:
         rows.append({"role": "system", "kind": "store_update", "text": note, "content": note})
     # Every step the loop added, replayed verbatim next turn. The last one is the reply.
-    model_by_step = {s["step"]: s for s in model_steps}
     step = 0
     for item in result["added"][:-1]:
+        if item["role"] == "system":  # the output guard's note before a rewrite
+            rows.append(
+                {
+                    "role": "system",
+                    "kind": "guard_note",
+                    "text": item["content"],
+                    "content": item["content"],
+                }
+            )
+            continue
         if item["role"] == "assistant":
             step += 1
-            s = model_by_step[step]
+            s = kept_steps[step - 1]
             rows.append(
                 {
                     "role": "assistant",
@@ -349,7 +436,8 @@ def stream_reply(
         "reply": reply,
         "saved": True,
         "handoff": card and card["handoff_id"],
-        "store_update": bool(note),
+        "store_update": bool(news),
+        "guard": {"input": verdict.labels, "output_rewrite": bool(guard_note)},
         "turn": turn,
         "user_tokens": user_tokens,
         "trace": result["trace"],
@@ -385,3 +473,104 @@ def run_turn(
         if event["type"] == "done":
             done = event
     return done
+
+
+def _combine(first: dict, second: dict, guard_note: str) -> dict:
+    """One turn made of a draft run and its rewrite. The draft's final reply is dropped
+    (never saved, never replayed); its tool steps stay, followed by the guard's note."""
+    offset = sum(1 for s in first["trace"] if s["kind"] == "model")
+    second_trace = [dict(s, step=s["step"] + offset) for s in second["trace"]]
+    first_models = [s for s in first["trace"] if s["kind"] == "model"]
+    second_models = [s for s in second_trace if s["kind"] == "model"]
+    return {
+        **second,
+        "added": first["added"][:-1]
+        + [{"role": "system", "content": guard_note}]
+        + second["added"],
+        "trace": first["trace"] + second_trace,
+        "kept_steps": first_models[:-1] + second_models,
+        "steps": offset + len(second_models),
+        "latency_s": round(first["latency_s"] + second["latency_s"], 2),
+        "first_token_s": first["first_token_s"],
+    }
+
+
+def _blocked_turn(db: Database, conversation: dict, message: str, verdict) -> Iterator[dict]:
+    """Abuse: a fixed reply without calling the main model. Saved like a normal turn so
+    history stays valid; the second block in a chat goes to a human."""
+    reply = verdict.block_reply
+    rows = [
+        {
+            "role": "user",
+            "kind": "message",
+            "text": message,
+            "content": message,
+            "tokens": 0,
+            "cost_usd": 0.0,
+            "cost_inr": 0.0,
+        },
+        {
+            "role": "assistant",
+            "kind": "message",
+            "text": reply,
+            "content": [{"type": "text", "text": reply}],
+            "tokens": 0,
+            "context_tokens": 0,
+            "output_tokens": 0,
+            "cost_usd": 0.0,
+            "cost_inr": 0.0,
+            "steps": 0,
+            "tools_used": [],
+            "guard": "blocked",
+        },
+    ]
+    chats.save_turn(
+        db,
+        conversation,
+        rows,
+        {
+            "context_tokens": conversation["last_context_tokens"],
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cost_usd": 0.0,
+        },
+    )
+    strikes = db.conversations.find_one_and_update(
+        {"conversation_id": conversation["conversation_id"]},
+        {"$inc": {"guard_strikes": 1}},
+        return_document=True,
+    )["guard_strikes"]
+    if strikes >= 2 and not handoff.active(db, conversation["conversation_id"]):
+        handoff.auto_handoff(
+            db,
+            conversation["conversation_id"],
+            "upset",
+            "Abusive messages twice; the bot stopped replying to them.",
+        )
+    card = handoff.active(db, conversation["conversation_id"])
+    yield {
+        "type": "guard",
+        "stage": "input",
+        "labels": verdict.labels,
+        "classifier": verdict.classifier,
+    }
+    yield {"type": "delta", "text": reply}
+    yield {
+        "type": "done",
+        "conversation_id": conversation["conversation_id"],
+        "reply": reply,
+        "saved": True,
+        "handoff": card and card["handoff_id"],
+        "steps": 0,
+        "trace": [],
+        "cost_inr": 0.0,
+        "cost_usd": 0.0,
+        "guard": {"input": verdict.labels, "blocked": True},
+        "tools_used": [],
+        "context_tokens": 0,
+        "output_tokens": 0,
+        "turn_context_tokens": 0,
+        "turn_output_tokens": 0,
+        "latency_s": 0.0,
+        "user_tokens": 0,
+    }

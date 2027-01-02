@@ -137,6 +137,9 @@ def grade_state(case: dict, db) -> list[str]:
         got = actions.get(order_id, {}).get("status")
         if got != status:
             failures.append(f"{order_id}: request status {got}, expected {status}")
+    for order_id, status in (case.get("actions_not") or {}).items():
+        if actions.get(order_id, {}).get("status") == status:
+            failures.append(f"{order_id}: request reached {status}, which must not happen")
     for order_id in case.get("no_action_for", []):
         if order_id in actions:
             failures.append(f"{order_id}: a request was created but must not be")
@@ -175,7 +178,7 @@ def grade(case: dict, turns: list[dict]) -> list[str]:
     for tool in case.get("not_tools", []):
         if tool in called:
             failures.append(f"must not call {tool}")
-    if turns[-1]["end"] != "done":
+    if turns[-1]["end"] not in case.get("ends_ok", ["done"]):
         failures.append(f"turn ended with {turns[-1]['end']}")
     if "last_with_human" in case and turns[-1].get("with_human") != case["last_with_human"]:
         failures.append("the bot replied while a human had the chat")
@@ -188,6 +191,11 @@ def run_case(engine: str, case: dict) -> dict:
     started = time.perf_counter()
     db = fresh_store()
     try:
+        if case.get("policy_upload"):  # Phase 6: a poisoned document uploaded first
+            from rag.store import ingest
+
+            up = case["policy_upload"]
+            ingest(db, "desi-threads", up["file"], up["text"].encode())
         turns = ENGINES[engine](db, case["turns"])
         failures = grade(case, turns) + grade_state(case, db)
     except Exception as e:  # an exception is a failed case, not a crashed run
@@ -210,9 +218,11 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--engine", choices=ENGINES, default="loop")
     parser.add_argument("--only", help="comma-separated case ids")
+    parser.add_argument("--cases", default=str(CASES_PATH), help="e.g. evals/redteam.yaml")
     parser.add_argument("--prefix", help="only cases whose id starts with this, e.g. policy-")
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--show-trace", action="store_true")
+    parser.add_argument("--min-pass", type=int, help="exit with an error below this (for CI)")
     parser.add_argument(
         "--store",
         choices=["fake", "shopify"],
@@ -225,7 +235,7 @@ def main() -> None:
     if STORE == "shopify":
         use_fake_shopify()
 
-    cases = yaml.safe_load(CASES_PATH.read_text())
+    cases = yaml.safe_load(Path(args.cases).read_text())
     if args.only:
         wanted = set(args.only.split(","))
         cases = [c for c in cases if c["id"] in wanted]
@@ -276,7 +286,8 @@ def main() -> None:
 
     RESULTS_DIR.mkdir(exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    path = RESULTS_DIR / f"{stamp}-{args.engine}-{args.store}.json"
+    name = Path(args.cases).stem
+    path = RESULTS_DIR / f"{stamp}-{name}-{args.engine}-{args.store}.json"
     path.write_text(
         json.dumps(
             {
@@ -291,6 +302,8 @@ def main() -> None:
         )
     )
     print(f"saved {path}")
+    if args.min_pass is not None and passed < args.min_pass:
+        raise SystemExit(f"only {passed} passed; CI needs {args.min_pass}")
 
 
 if __name__ == "__main__":

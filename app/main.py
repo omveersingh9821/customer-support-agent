@@ -23,6 +23,7 @@ from pymongo.database import Database
 from pymongo.errors import PyMongoError
 
 from agent import chat, llm
+from agent.guards import install_log_masking
 from rag import store as rag_store
 from rag import vectors
 from rag.parse import UnsupportedFile
@@ -31,6 +32,11 @@ from store.seed import TODAY, as_dt, seed
 
 load_dotenv()
 app = FastAPI(title="Seller Support Agent", version="0.2.0")
+
+
+install_log_masking()  # Phase 6: no raw phone numbers or addresses in logs
+
+
 CONSOLE_HTML = Path(__file__).resolve().parent.parent / "web" / "console" / "index.html"
 
 

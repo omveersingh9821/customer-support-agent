@@ -6,6 +6,15 @@ from store.seed import seed
 
 
 @pytest.fixture(autouse=True)
+def offline_guard(monkeypatch):
+    """The input guard's classifier is a real model call: tests get a fake that says ok
+    unless a test installs its own."""
+    from agent import guards
+
+    monkeypatch.setattr(guards, "classify", lambda message: {"label": "ok", "reason": "test"})
+
+
+@pytest.fixture(autouse=True)
 def fast_mcp(monkeypatch):
     """No real backoff waits in tests; close MCP connections after each test."""
     monkeypatch.setenv("COURIER_RETRY_BASE_S", "0")

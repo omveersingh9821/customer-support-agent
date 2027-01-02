@@ -1,0 +1,41 @@
+# CI: every push runs lint + the offline tests (no keys, no network: mongomock and fakes).
+# The red-team eval calls the real model, so it runs only when the repo has the gateway
+# secrets set, on pushes to main and by hand (Actions tab > CI > Run workflow).
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --locked
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run pytest -q
+
+  redteam:
+    needs: test
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    env:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      ANTHROPIC_BASE_URL: ${{ secrets.ANTHROPIC_BASE_URL }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Skip when the gateway secrets are not set
+        id: keys
+        run: |
+          if [ -z "$ANTHROPIC_API_KEY" ]; then echo "run=no" >> "$GITHUB_OUTPUT"; echo "No secrets: skipping the red-team eval."; else echo "run=yes" >> "$GITHUB_OUTPUT"; fi
+      - if: steps.keys.outputs.run == 'yes'
+        uses: astral-sh/setup-uv@v6
+      - if: steps.keys.outputs.run == 'yes'
+        run: uv sync --locked
+      - name: Red-team eval (must be 30/30)
+        if: steps.keys.outputs.run == 'yes'
+        run: uv run python -m evals.run --cases evals/redteam.yaml --workers 6 --min-pass 30

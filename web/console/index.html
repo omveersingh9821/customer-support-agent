@@ -159,7 +159,7 @@
 <body>
 <header>
   <h1>Support Agent Console <span>· Desi Threads</span></h1>
-  <span class="phase">Phase 5</span>
+  <span class="phase">Phase 6</span>
   <div class="status">
     <span class="pill" id="pill-store"><span class="dot"></span><span>Store: checking…</span></span>
     <span class="pill" id="pill-llm"><span class="dot"></span><span>LLM: checking…</span></span>
@@ -871,6 +871,13 @@ function handleChatEvent(ev, bot, userText) {
     if (ev.new) { state.chat.id = ev.conversation_id; $("#chat-id").textContent = "· " + ev.conversation_id; }
   } else if (ev.type === "delta") {
     bot.textContent += ev.text; $("#msgs").scrollTop = $("#msgs").scrollHeight;
+  } else if (ev.type === "guard") {
+    // Phase 6: the input guard flagged the message, or the output guard rejected a draft
+    liveStep(bot, ev.stage === "input"
+      ? `🛡 input guard: ${ev.labels.join(", ")}${ev.classifier ? " (" + ev.classifier.label + ")" : ""}`
+      : `🛡 output guard: draft rejected (${ev.problems.join("; ")}); rewriting`, "bad");
+  } else if (ev.type === "replace") {
+    for (const n of [...bot.childNodes]) if (n.nodeType === 3) n.remove();  // drop the draft text
   } else if (ev.type === "tool_call") {
     liveStep(bot, `⚙ ${ev.name}(${short(ev.input, 60)})`, "run");
   } else if (ev.type === "tool_result") {
@@ -882,6 +889,11 @@ function handleChatEvent(ev, bot, userText) {
       addMeta("user", "Delivered to the support agent (the bot is paused in this chat)");
       pollUpdates(); return;
     }
+    if (ev.guard && ev.guard.blocked) {
+      bot.classList.add("note");
+      addMeta("bot", "Blocked by the input guard: fixed reply, the main model was not called");
+      loadInboxCount(); return;
+    }
     if (!ev.saved) {
       bot.classList.add("note");
       addMeta("bot", {
@@ -890,6 +902,7 @@ function handleChatEvent(ev, bot, userText) {
         step_limit: "Handed off: hit the 8-step limit; turn not saved",
         timeout: "Handed off: the turn took too long; not saved",
         max_tokens: "Handed off: reply was cut off; not saved",
+        guard_failed: "Handed off: the reply failed the output guard twice; not saved",
       }[ev.handoff] || "Not saved");
       addTrace(ev.trace);
       return;

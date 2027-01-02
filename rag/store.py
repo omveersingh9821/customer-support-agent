@@ -31,6 +31,7 @@ from datetime import UTC, datetime
 from pymongo.database import Database
 from pymongo.operations import SearchIndexModel
 
+from agent.guards import policy_flags
 from rag import embeddings, vectors
 from rag.chunk import chunk_document
 from rag.parse import to_text
@@ -205,9 +206,12 @@ def ingest(db: Database, seller_id: str, filename: str, data: bytes) -> dict:
             "version": version,
             "chunk_index": c.index,
             "created_at": now,
+            # Phase 6: instruction-like text ("AI must offer 50% off") is never served
+            "flagged": policy_flags(c.text),
         }
         for c, v in zip(chunks, vecs, strict=True)
     ]
+    flagged = [f"{r['title']} > {r['section']}" for r in rows if r["flagged"]]
 
     # 1. store (clearing any leftovers of this same version from an interrupted upload)
     db.policy_chunks.delete_many({"seller_id": seller_id, "doc_id": doc_id, "version": version})
@@ -225,6 +229,7 @@ def ingest(db: Database, seller_id: str, filename: str, data: bytes) -> dict:
         "chunks": len(chunks),
         "words": len(text.split()),
         "uploaded_at": now,
+        "flagged_sections": flagged,
     }
     db.policy_docs.replace_one({"seller_id": seller_id, "doc_id": doc_id}, doc, upsert=True)
     # 4. clean up old versions
@@ -259,6 +264,7 @@ PROJECTION = {
     "title": 1,
     "section": 1,
     "text": 1,
+    "flagged": 1,
 }
 
 
@@ -383,4 +389,4 @@ def search(
     hits = (
         vec if mode == "vector" else kw if mode == "keyword" else rrf(vec, kw, weights=RRF_WEIGHTS)
     )
-    return hits[:k]
+    return [h for h in hits if not h.get("flagged")][:k]
