@@ -138,14 +138,27 @@ def ensure_schema(db: Database, validators: bool = True) -> None:
             else:
                 db.create_collection(name, validator=validator)
 
+    # Phase 11: IDs are unique per seller, not globally (two shops can both have ORD-1012),
+    # and every index starts with seller_id, so every tenant query can use one.
+    for coll, old in (
+        ("customers", "customer_id_1"),
+        ("orders", "order_id_1"),
+        ("returns", "return_id_1"),
+        ("returns", "order_id_1"),
+        ("orders", "customer_id_1_created_at_-1"),
+    ):
+        if old in db[coll].index_information():
+            db[coll].drop_index(old)  # pre-Phase 11 global index
     db.sellers.create_index("seller_id", unique=True)
-    db.customers.create_index("customer_id", unique=True)
+    db.customers.create_index([("seller_id", ASCENDING), ("customer_id", ASCENDING)], unique=True)
     db.customers.create_index([("seller_id", ASCENDING), ("phone_digits", ASCENDING)])
-    db.orders.create_index("order_id", unique=True)
-    db.orders.create_index([("customer_id", ASCENDING), ("created_at", DESCENDING)])
-    db.orders.create_index("shipment.awb", unique=True, sparse=True)
-    db.returns.create_index("return_id", unique=True)
-    db.returns.create_index("order_id")
+    db.orders.create_index([("seller_id", ASCENDING), ("order_id", ASCENDING)], unique=True)
+    db.orders.create_index(
+        [("seller_id", ASCENDING), ("customer_id", ASCENDING), ("created_at", DESCENDING)]
+    )
+    db.orders.create_index("shipment.awb", unique=True, sparse=True)  # courier-wide
+    db.returns.create_index([("seller_id", ASCENDING), ("return_id", ASCENDING)], unique=True)
+    db.returns.create_index([("seller_id", ASCENDING), ("order_id", ASCENDING)])
 
 
 def phone_digits(phone: str) -> str:
@@ -153,41 +166,48 @@ def phone_digits(phone: str) -> str:
     return "".join(ch for ch in phone if ch.isdigit())[-10:]
 
 
-def get_order(db: Database, order_id: str) -> dict | None:
+def get_order(db: Database, order_id: str, seller_id: str) -> dict | None:
     """One order with its customer attached, or None if unknown."""
-    order = db.orders.find_one({"order_id": order_id.strip().upper()}, NO_ID)
+    order = db.orders.find_one(
+        {"seller_id": seller_id, "order_id": order_id.strip().upper()}, NO_ID
+    )
     if order is None:
         return None
     order["customer"] = db.customers.find_one(
-        {"customer_id": order["customer_id"]},
+        {"seller_id": seller_id, "customer_id": order["customer_id"]},
         {"_id": 0, "name": 1, "phone": 1, "city": 1, "pincode": 1},
     )
     return order
 
 
-def list_orders_for_customer(db: Database, customer_id: str) -> list[dict]:
-    return list(db.orders.find({"customer_id": customer_id}, NO_ID).sort("created_at", -1))
+def list_orders_for_customer(db: Database, customer_id: str, seller_id: str) -> list[dict]:
+    query = {"seller_id": seller_id, "customer_id": customer_id}
+    return list(db.orders.find(query, NO_ID).sort("created_at", -1))
 
 
-def find_customer_by_phone(db: Database, phone: str) -> dict | None:
-    return db.customers.find_one({"phone_digits": phone_digits(phone)}, NO_ID)
+def find_customer_by_phone(db: Database, phone: str, seller_id: str) -> dict | None:
+    return db.customers.find_one(
+        {"seller_id": seller_id, "phone_digits": phone_digits(phone)}, NO_ID
+    )
 
 
 def list_orders(
     db: Database,
+    seller_id: str,
     status: str | None = None,
     payment_mode: str | None = None,
     search: str | None = None,
     limit: int = 100,
 ) -> list[dict]:
     """Orders for the test console, newest first, with the customer's name attached."""
-    query: dict = {}
+    query: dict = {"seller_id": seller_id}
     if status:
         query["status"] = status
     if payment_mode:
         query["payment_mode"] = payment_mode
     names = {
-        c["customer_id"]: c["name"] for c in db.customers.find({}, {"customer_id": 1, "name": 1})
+        c["customer_id"]: c["name"]
+        for c in db.customers.find({"seller_id": seller_id}, {"customer_id": 1, "name": 1})
     }
     if search:
         term = search.strip().lower()
@@ -202,19 +222,21 @@ def list_orders(
     return orders
 
 
-def store_summary(db: Database, today) -> dict:
+def store_summary(db: Database, today, seller_id: str) -> dict:
     """Counts of the scenarios the seed builds in, so the console can show them."""
     window_start = today - timedelta(days=7)
+
+    def n(coll: str, **q) -> int:
+        return db[coll].count_documents({"seller_id": seller_id, **q})
+
     return {
-        "orders": db.orders.count_documents({}),
-        "customers": db.customers.count_documents({}),
-        "returns": db.returns.count_documents({}),
-        "by_status": {s: db.orders.count_documents({"status": s}) for s in ORDER_STATUSES},
-        "cod": db.orders.count_documents({"payment_mode": "cod"}),
-        "late_shipments": db.orders.count_documents(
-            {"shipment.status": "in_transit", "shipment.eta": {"$lt": today}}
+        "orders": n("orders"),
+        "customers": n("customers"),
+        "returns": n("returns"),
+        "by_status": {s: n("orders", status=s) for s in ORDER_STATUSES},
+        "cod": n("orders", payment_mode="cod"),
+        "late_shipments": n(
+            "orders", **{"shipment.status": "in_transit", "shipment.eta": {"$lt": today}}
         ),
-        "delivered_in_return_window": db.orders.count_documents(
-            {"delivered_at": {"$gte": window_start}}
-        ),
+        "delivered_in_return_window": n("orders", delivered_at={"$gte": window_start}),
     }

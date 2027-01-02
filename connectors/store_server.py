@@ -67,11 +67,16 @@ def backend_from_config(db: Database, seller_id: str) -> StoreBackend:
         {"platform": "shopify", "shop_domain": "x.myshopify.com", "token_env": "SHOPIFY_..."}
     Secrets stay in the environment; the config only names the variable."""
     seller = db.sellers.find_one({"seller_id": seller_id}, {"store": 1}) or {}
-    cfg = seller.get("store") or {"platform": "fake"}
+    cfg = seller.get("store") or {"platform": "fake"}  # None (not connected yet) = fake
     if cfg["platform"] == "shopify":
         from connectors.shopify import ShopifyStore
 
-        token = os.environ.get(cfg.get("token_env", "SHOPIFY_ADMIN_TOKEN"), "")
+        if cfg.get("token_enc"):  # Phase 11: a token the seller entered, stored encrypted
+            from store import secrets
+
+            token = secrets.decrypt(cfg["token_enc"])
+        else:
+            token = os.environ.get(cfg.get("token_env", "SHOPIFY_ADMIN_TOKEN"), "")
         return ShopifyStore(cfg["shop_domain"], token, base_url=cfg.get("base_url"))
     from connectors.fake_store import MongoStore
 

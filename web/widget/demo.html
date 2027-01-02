@@ -26,6 +26,15 @@
     <div class="card"><div class="swatch" style="background:#d8b24a"></div>Festive Anarkali<div class="price">₹2,899</div></div>
   </main>
   <!-- The whole integration: one tag. -->
-  <script src="/widget/widget.js" data-seller="desi-threads" data-title="Desi Threads help" data-color="#8a3b12" defer></script>
+  <script>
+    // Phase 11: /widget/demo?seller=<id> shows any live seller's bot on this page
+    const seller = new URLSearchParams(location.search).get("seller");
+    const tag = document.createElement("script");
+    tag.src = "/widget/widget.js"; tag.defer = true;
+    tag.dataset.seller = /^[a-z0-9-]{2,50}$/.test(seller || "") ? seller : "desi-threads";
+    tag.dataset.title = tag.dataset.seller === "desi-threads" ? "Desi Threads help" : "Chat with us";
+    tag.dataset.color = "#8a3b12";
+    document.body.appendChild(tag);
+  </script>
 </body>
 </html>

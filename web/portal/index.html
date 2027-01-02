@@ -1,0 +1,300 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Set up your support bot</title>
+<style>
+  :root {
+    --bg: #f6f5f2; --panel: #ffffff; --ink: #1c1b19; --muted: #6b675f; --line: #e4e1da;
+    --accent: #b4441f; --accent-soft: #f6e6df; --good: #2f7d4f; --good-soft: #e3f1e8;
+    --bad: #b3261e; --bad-soft: #f9e2df; --radius: 10px;
+    --mono: ui-monospace, "SF Mono", Menlo, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+         color: var(--ink); background: var(--bg); }
+  header { display: flex; align-items: center; gap: 16px; padding: 14px 24px; background: var(--panel);
+           border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 16px; margin: 0; font-weight: 650; }
+  .timer { margin-left: auto; font-family: var(--mono); font-size: 13px; color: var(--muted); }
+  .timer b { color: var(--ink); }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 20px; padding: 20px 24px;
+         max-width: 1180px; margin: 0 auto; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+          padding: 16px 18px; margin-bottom: 14px; }
+  .card.locked { opacity: .5; pointer-events: none; }
+  .card h2 { font-size: 15px; margin: 0 0 4px; display: flex; align-items: center; gap: 8px; }
+  .num { width: 22px; height: 22px; border-radius: 50%; display: inline-grid; place-items: center;
+         font-size: 12px; background: var(--bg); border: 1px solid var(--line); flex: none; }
+  .done .num { background: var(--good); border-color: var(--good); color: #fff; }
+  .hint { color: var(--muted); font-size: 13px; margin: 0 0 10px; }
+  label { display: block; font-size: 12px; color: var(--muted); margin: 8px 0 3px; }
+  input[type=text], input[type=password], input[type=number], input[type=time], input[type=email], textarea {
+    width: 100%; font: inherit; padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: end; }
+  .row > * { flex: 1 1 160px; }
+  .btn { font: inherit; padding: 7px 14px; border-radius: 8px; border: 1px solid var(--accent);
+         background: var(--accent); color: #fff; cursor: pointer; margin-top: 10px; }
+  .btn.ghost { background: #fff; color: var(--accent); }
+  .btn:disabled { opacity: .5; cursor: wait; }
+  .ok { color: var(--good); } .bad { color: var(--bad); }
+  .key { font-family: var(--mono); background: var(--accent-soft); padding: 8px 10px; border-radius: 8px;
+         word-break: break-all; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 10px; }
+  td, th { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 500; }
+  .reply { color: var(--muted); font-size: 12px; }
+  .check li { list-style: none; margin: 6px 0; padding-left: 22px; position: relative; font-size: 13px; }
+  .check li::before { content: "○"; position: absolute; left: 0; color: var(--muted); }
+  .check li.yes::before { content: "●"; color: var(--good); }
+  .check { padding: 0; margin: 0; }
+  .banner { display: none; background: var(--bad-soft); color: var(--bad); padding: 8px 12px;
+            border-radius: 8px; margin-bottom: 12px; }
+  .banner.show { display: block; }
+  pre { font-family: var(--mono); font-size: 12px; background: var(--bg); padding: 10px; border-radius: 8px;
+        white-space: pre-wrap; word-break: break-all; }
+  .chatlog { max-height: 220px; overflow: auto; font-size: 13px; }
+  .chatlog p { margin: 6px 0; } .chatlog .me { text-align: right; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Set up your support bot</h1>
+  <span class="timer" id="timer">Timer starts when you sign up</span>
+</header>
+<main>
+  <div>
+    <div class="banner" id="banner" role="alert"></div>
+
+    <section class="card" id="s-signup">
+      <h2><span class="num">1</span> Your store</h2>
+      <p class="hint">The bot introduces itself as your store's assistant, in this tone.</p>
+      <div class="row">
+        <div><label for="f-name">Store name</label><input type="text" id="f-name" placeholder="Rang Bazaar"></div>
+        <div><label for="f-tone">Tone</label><input type="text" id="f-tone" value="warm, polite, concise"></div>
+      </div>
+      <label>Languages</label>
+      <label style="display:inline"><input type="checkbox" class="f-lang" value="en" checked> English</label>
+      <label style="display:inline; margin-left:12px"><input type="checkbox" class="f-lang" value="hi" checked> Hindi / Hinglish</label>
+      <div><button class="btn" id="b-signup">Create my bot</button></div>
+      <div id="o-signup"></div>
+    </section>
+
+    <section class="card locked" id="s-policies">
+      <h2><span class="num">2</span> Your policies</h2>
+      <p class="hint">Upload your returns, shipping and COD policies (.md, .txt, .pdf or .docx). The bot answers only from these.</p>
+      <input type="file" id="f-files" multiple accept=".md,.markdown,.txt,.pdf,.docx">
+      <div><button class="btn" id="b-policies">Upload</button></div>
+      <div id="o-policies"></div>
+    </section>
+
+    <section class="card locked" id="s-store">
+      <h2><span class="num">3</span> Connect your store</h2>
+      <p class="hint">So the bot can answer "where is my order?". Try the demo store first if you like; you can switch later.</p>
+      <label style="display:inline"><input type="radio" name="f-platform" value="demo" checked> Demo store (50 sample orders)</label>
+      <label style="display:inline; margin-left:12px"><input type="radio" name="f-platform" value="shopify"> Shopify</label>
+      <div class="row" id="shopify-fields" hidden>
+        <div><label for="f-domain">Shop domain</label><input type="text" id="f-domain" placeholder="your-store.myshopify.com"></div>
+        <div><label for="f-token">Admin API token (read-only)</label><input type="password" id="f-token" autocomplete="off"></div>
+      </div>
+      <div><button class="btn" id="b-store">Connect</button></div>
+      <div id="o-store"></div>
+    </section>
+
+    <section class="card locked" id="s-whatsapp">
+      <h2><span class="num">4</span> WhatsApp <span class="hint" style="margin:0">(optional)</span></h2>
+      <p class="hint">From WhatsApp Manager. Approver numbers get return requests with Approve / Reject buttons.</p>
+      <div class="row">
+        <div><label for="f-pnid">Phone number ID</label><input type="text" id="f-pnid"></div>
+        <div><label for="f-display">Display number</label><input type="text" id="f-display" placeholder="+91 ..."></div>
+        <div><label for="f-approvers">Approver numbers (comma separated)</label><input type="text" id="f-approvers"></div>
+      </div>
+      <div><button class="btn" id="b-whatsapp">Connect WhatsApp</button></div>
+      <div id="o-whatsapp"></div>
+    </section>
+
+    <section class="card locked" id="s-settings">
+      <h2><span class="num">5</span> Rules and limits</h2>
+      <div class="row">
+        <div><label for="f-open">Support opens</label><input type="time" id="f-open" value="10:00"></div>
+        <div><label for="f-close">Support closes</label><input type="time" id="f-close" value="19:00"></div>
+        <div><label for="f-cap">Monthly bot budget (₹)</label><input type="number" id="f-cap" value="5000" min="100"></div>
+        <div><label for="f-email">Escalation email</label><input type="email" id="f-email"></div>
+      </div>
+      <label style="margin-top:10px"><input type="checkbox" id="f-auto"> Approve returns automatically when they meet your return rules (otherwise you approve each one)</label>
+      <div><button class="btn" id="b-settings">Save</button></div>
+      <div id="o-settings"></div>
+    </section>
+
+    <section class="card locked" id="s-tests">
+      <h2><span class="num">6</span> Test before going live</h2>
+      <p class="hint">20 questions built from your own orders and policies, answered by your bot. 80% must pass.</p>
+      <button class="btn ghost" id="b-generate">Generate questions</button>
+      <button class="btn" id="b-run" disabled>Run them</button>
+      <div id="o-tests"></div>
+      <h3 style="font-size:13px; margin:16px 0 4px">Or try it yourself</h3>
+      <div class="chatlog" id="chatlog"></div>
+      <div class="row"><input type="text" id="f-chat" placeholder="Ask like a shopper would…" aria-label="Message">
+        <button class="btn ghost" id="b-chat" style="flex:0 0 auto">Send</button></div>
+    </section>
+
+    <section class="card locked" id="s-live">
+      <h2><span class="num">7</span> Go live</h2>
+      <button class="btn" id="b-live">Go live</button>
+      <div id="o-live"></div>
+    </section>
+  </div>
+
+  <aside>
+    <div class="card">
+      <h2>Checklist</h2>
+      <ul class="check" id="checklist"><li>Sign up to start</li></ul>
+    </div>
+    <div class="card">
+      <h2>This month</h2>
+      <p class="hint" id="usage">—</p>
+    </div>
+  </aside>
+</main>
+
+<script>
+const $ = (s) => document.querySelector(s);
+function h(tag, attrs = {}, ...children) {  // text always via textContent, never innerHTML
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") el.className = v;
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (v !== null && v !== undefined && v !== false) el.setAttribute(k, v);
+  }
+  for (const c of children.flat()) {
+    if (c === null || c === undefined || c === false) continue;
+    el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  }
+  return el;
+}
+const S = { key: sessionStorage.getItem("seller_key"), started: Number(sessionStorage.getItem("started") || 0), chat: null };
+
+async function api(path, opts = {}) {
+  const headers = { ...(opts.body instanceof FormData ? {} : { "Content-Type": "application/json" }) };
+  if (S.key) headers.Authorization = "Bearer " + S.key;
+  const res = await fetch("/api/portal" + path, { ...opts, headers });
+  let body = null; try { body = await res.json(); } catch { /* empty */ }
+  if (!res.ok) throw new Error((body && (typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail))) || `HTTP ${res.status}`);
+  return body;
+}
+function err(e) { const b = $("#banner"); b.textContent = e.message || String(e); b.classList.add("show"); }
+function ok() { $("#banner").classList.remove("show"); }
+function out(id, ...nodes) { const el = $("#" + id); el.replaceChildren(...nodes); }
+async function busy(btn, fn) { btn.disabled = true; ok(); try { await fn(); } catch (e) { err(e); } finally { btn.disabled = false; } }
+
+setInterval(() => {
+  if (!S.started) return;
+  const s = Math.round((Date.now() - S.started) / 1000);
+  $("#timer").replaceChildren("Time since sign-up: ", h("b", {}, `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s`));
+}, 1000);
+
+async function refresh() {
+  if (!S.key) return;
+  const me = await api("/me");
+  document.querySelectorAll(".card.locked").forEach((c) => c.classList.remove("locked"));
+  $("#s-signup").classList.add("done");
+  const c = me.checklist;
+  for (const item of c.items) {
+    const card = $("#s-" + item.step); if (card) card.classList.toggle("done", item.done);
+  }
+  $("#s-live").classList.toggle("done", c.status === "live");
+  $("#checklist").replaceChildren(...c.items.map((i) => h("li", { class: i.done ? "yes" : "" }, i.label + (i.optional ? "" : ""))),
+    h("li", { class: c.status === "live" ? "yes" : "" }, c.status === "live" ? `Live (${c.minutes_to_live} min from sign-up)` : "Go live"));
+  const u = await api("/usage");
+  $("#usage").textContent = `₹${u.cost_inr.toFixed(2)} of ₹${u.cap_inr.toLocaleString("en-IN")} used · ${u.turns} bot replies · ${u.conversations} chats`;
+}
+
+$("#b-signup").addEventListener("click", (e) => busy(e.target, async () => {
+  const languages = [...document.querySelectorAll(".f-lang:checked")].map((x) => x.value);
+  const r = await api("/signup", { method: "POST", body: JSON.stringify({ name: $("#f-name").value, tone: $("#f-tone").value, languages }) });
+  S.key = r.key; S.started = Date.now();
+  sessionStorage.setItem("seller_key", r.key); sessionStorage.setItem("started", String(S.started));
+  out("o-signup", h("p", { class: "hint" }, "Your seller key. It's shown only once: keep it somewhere safe."), h("div", { class: "key" }, r.key));
+  await refresh();
+}));
+
+$("#b-policies").addEventListener("click", (e) => busy(e.target, async () => {
+  const files = [...$("#f-files").files];
+  if (!files.length) throw new Error("Choose at least one policy file");
+  const rows = [];
+  for (const f of files) {
+    const fd = new FormData(); fd.append("file", f);
+    const d = await api("/policies", { method: "POST", body: fd });
+    rows.push(h("li", {}, `${f.name}: ${d.chunks ?? d.sections ?? ""} sections`));
+  }
+  out("o-policies", h("ul", {}, rows)); await refresh();
+}));
+
+document.querySelectorAll('input[name="f-platform"]').forEach((r) => r.addEventListener("change", () => {
+  $("#shopify-fields").hidden = document.querySelector('input[name="f-platform"]:checked').value !== "shopify";
+}));
+$("#b-store").addEventListener("click", (e) => busy(e.target, async () => {
+  const platform = document.querySelector('input[name="f-platform"]:checked').value;
+  const r = await api("/store", { method: "POST", body: JSON.stringify({ platform, shop_domain: $("#f-domain").value.trim(), token: $("#f-token").value.trim() }) });
+  $("#f-token").value = "";
+  out("o-store", h("p", { class: "ok" }, platform === "demo" ? "Demo store connected (50 sample orders)." : `Connected ${r.shop_domain} (token ${r.token_hint}, stored encrypted).`));
+  await refresh();
+}));
+
+$("#b-whatsapp").addEventListener("click", (e) => busy(e.target, async () => {
+  const approvers = $("#f-approvers").value.split(",").map((x) => x.trim()).filter(Boolean);
+  await api("/whatsapp", { method: "POST", body: JSON.stringify({ phone_number_id: $("#f-pnid").value.trim(), display_phone: $("#f-display").value.trim(), approvers }) });
+  out("o-whatsapp", h("p", { class: "ok" }, "WhatsApp connected.")); await refresh();
+}));
+
+$("#b-settings").addEventListener("click", (e) => busy(e.target, async () => {
+  const body = { business_hours: { open: $("#f-open").value, close: $("#f-close").value },
+                 monthly_cap_inr: Number($("#f-cap").value), escalation_email: $("#f-email").value.trim(),
+                 approval_rules: $("#f-auto").checked ? [{ action: "return", max_amount_inr: 2000 }] : [] };
+  await api("/settings", { method: "PUT", body: JSON.stringify(body) });
+  out("o-settings", h("p", { class: "ok" }, "Saved.")); await refresh();
+}));
+
+$("#b-generate").addEventListener("click", (e) => busy(e.target, async () => {
+  const r = await api("/tests/generate", { method: "POST" });
+  out("o-tests", h("p", { class: "hint" }, `${r.cases.length} questions ready.`),
+    h("table", {}, h("tbody", {}, r.cases.map((c) => h("tr", {}, h("td", {}, c.category), h("td", {}, c.turns[0]))))));
+  $("#b-run").disabled = false;
+}));
+$("#b-run").addEventListener("click", (e) => busy(e.target, async () => {
+  out("o-tests", h("p", { class: "hint" }, "Running… about 20 seconds."));
+  const r = await api("/tests/run", { method: "POST" });
+  out("o-tests",
+    h("p", {}, h("b", { class: r.pass_rate >= 0.8 ? "ok" : "bad" }, `${r.passed} of ${r.total} passed (${Math.round(r.pass_rate * 100)}%)`),
+      ` · ₹${r.cost_inr.toFixed(2)} · ${r.seconds}s`),
+    h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, ""), h("th", {}, "Question and answer"))),
+      h("tbody", {}, r.results.map((x) => h("tr", {},
+        h("td", { class: x.passed ? "ok" : "bad" }, x.passed ? "pass" : "fail"),
+        h("td", {}, x.question, h("div", { class: "reply" }, x.reply), x.passed ? null : h("div", { class: "bad reply" }, x.failures.join("; "))))))));
+  await refresh();
+}));
+
+$("#b-chat").addEventListener("click", (e) => busy(e.target, async () => {
+  const msg = $("#f-chat").value.trim(); if (!msg) return;
+  $("#chatlog").append(h("p", { class: "me" }, msg)); $("#f-chat").value = "";
+  const r = await api("/chat", { method: "POST", body: JSON.stringify({ message: msg, conversation_id: S.chat }) });
+  S.chat = r.conversation_id;
+  $("#chatlog").append(h("p", {}, r.reply || "(handed to your team)"));
+  $("#chatlog").scrollTop = 1e9; await refresh();
+}));
+
+$("#b-live").addEventListener("click", (e) => busy(e.target, async () => {
+  const c = await api("/go-live", { method: "POST" });
+  const snippet = `<script src="${location.origin}/widget/widget.js" data-seller="${c.seller_id}" defer><\/script>`;
+  out("o-live", h("p", { class: "ok" }, `You're live, ${c.minutes_to_live} minutes after signing up.`),
+    h("p", { class: "hint" }, "Paste this into your website, before </body>:"), h("pre", {}, snippet),
+    h("p", {}, h("a", { href: "/widget/demo?seller=" + encodeURIComponent(c.seller_id), target: "_blank" }, "See it on a demo page")));
+  await refresh();
+}));
+
+refresh().catch(() => { sessionStorage.clear(); S.key = null; });
+</script>
+</body>
+</html>

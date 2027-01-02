@@ -19,22 +19,22 @@ def test_every_status_and_payment_mode_is_present(mongo_db):
 
 def test_returns_any_order_by_id(mongo_db):
     for order_id in mongo_db.orders.distinct("order_id"):
-        order = db.get_order(mongo_db, order_id)
+        order = db.get_order(mongo_db, order_id, "desi-threads")
         assert order["order_id"] == order_id
         assert order["customer"]["name"]
 
 
 def test_results_never_leak_mongo_ids(mongo_db):
-    order = db.get_order(mongo_db, "ORD-1012")
+    order = db.get_order(mongo_db, "ORD-1012", "desi-threads")
     assert "_id" not in order and "_id" not in order["customer"]
 
 
 def test_order_lookup_tolerates_customer_typing(mongo_db):
-    assert db.get_order(mongo_db, "  ord-1012 ")["order_id"] == "ORD-1012"
+    assert db.get_order(mongo_db, "  ord-1012 ", "desi-threads")["order_id"] == "ORD-1012"
 
 
 def test_unknown_order_returns_none(mongo_db):
-    assert db.get_order(mongo_db, "ORD-9999") is None
+    assert db.get_order(mongo_db, "ORD-9999", "desi-threads") is None
 
 
 def test_only_shipped_orders_have_an_embedded_shipment(mongo_db):
@@ -73,7 +73,7 @@ def test_some_customers_have_several_orders(mongo_db):
 
 
 def test_list_orders_for_customer_is_newest_first(mongo_db):
-    orders = db.list_orders_for_customer(mongo_db, "CUST-001")
+    orders = db.list_orders_for_customer(mongo_db, "CUST-001", "desi-threads")
     dates = [o["created_at"] for o in orders]
     assert len(orders) >= 3 and dates == sorted(dates, reverse=True)
 
@@ -81,7 +81,7 @@ def test_list_orders_for_customer_is_newest_first(mongo_db):
 def test_find_customer_by_phone_ignores_formatting(mongo_db):
     phone = mongo_db.customers.find_one()["phone"]
     messy = phone.replace("+91 ", "0").replace(" ", "-")
-    assert db.find_customer_by_phone(mongo_db, messy)["phone"] == phone
+    assert db.find_customer_by_phone(mongo_db, messy, "desi-threads")["phone"] == phone
 
 
 def test_every_document_carries_seller_id():

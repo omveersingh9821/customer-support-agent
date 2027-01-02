@@ -119,3 +119,8 @@ def test_connectors_show_discovered_tools_and_no_secrets(api_db):
     assert names["create_return"]["policy"]["write"] is True
     assert names["get_order"]["model_sees"] == ["order_id"]  # customer_id hidden
     assert names["get_order"]["policy"]["host_args"] == ["customer_id"]
+
+
+def test_health_and_readiness(api_db):
+    assert client.get("/healthz").json() == {"ok": True}
+    assert client.get("/readyz").status_code == 200

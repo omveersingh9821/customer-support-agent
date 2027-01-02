@@ -278,7 +278,10 @@ def _vector_half(db, seller_id, vector, versions, limit) -> list[dict]:
     docs = {
         d["chunk_id"]: d
         for d in db.policy_chunks.find(
-            {"chunk_id": {"$in": [cid for cid, _ in ranked]}}, PROJECTION
+            # Phase 11: seller_id too. Chunk IDs start with it today, but the query must
+            # not depend on how an ID happens to be built.
+            {"seller_id": seller_id, "chunk_id": {"$in": [cid for cid, _ in ranked]}},
+            PROJECTION,
         )
     }
     return [{**docs[cid], "score": score} for cid, score in ranked if cid in docs]

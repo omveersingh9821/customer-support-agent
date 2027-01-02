@@ -26,9 +26,11 @@ class WidgetError(Exception):
 
 
 def check(db: Database, seller_id: str, session: str, origin: str | None) -> None:
-    seller = db.sellers.find_one({"seller_id": seller_id}, {"widget": 1})
+    seller = db.sellers.find_one({"seller_id": seller_id}, {"widget": 1, "status": 1})
     if seller is None:
         raise WidgetError("Unknown seller", 404)
+    if seller.get("status") == "sandbox":  # Phase 11: not live yet (the portal has a preview)
+        raise WidgetError("This store's chat isn't live yet", 403)
     allowed = (seller.get("widget") or {}).get("allowed_origins")
     if allowed and origin not in allowed:  # a seller can lock the widget to their own site
         raise WidgetError("This site may not use this seller's chat", 403)

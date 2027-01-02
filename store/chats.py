@@ -208,10 +208,12 @@ def save_photo(
         raise ValueError("Images must be under 2 MB.")
     if db.chat_photos.count_documents({"conversation_id": conversation_id}) >= MAX_PHOTOS:
         raise ValueError("At most 5 photos per chat.")
-    if get_conversation(db, conversation_id) is None:
+    conversation = get_conversation(db, conversation_id)
+    if conversation is None:
         raise LookupError(f"Conversation {conversation_id} not found")
     db.chat_photos.insert_one(
         {
+            "seller_id": conversation["seller_id"],  # Phase 11: every tenant row is scoped
             "conversation_id": conversation_id,
             "name": name,
             "type": content_type,

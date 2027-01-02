@@ -42,15 +42,15 @@ def _seller_name(db: Database, seller_id: str) -> str:
     return (db.sellers.find_one({"seller_id": seller_id}, {"name": 1}) or {}).get("name", "")
 
 
-def _customer(db: Database, customer_id: str) -> dict:
-    return db.customers.find_one({"customer_id": customer_id}) or {}
+def _customer(db: Database, seller_id: str, customer_id: str) -> dict:
+    return db.customers.find_one({"seller_id": seller_id, "customer_id": customer_id}) or {}
 
 
 def out_for_delivery(db: Database, seller_id: str) -> list[str]:
     """Tell every shopper whose order is out for delivery today. Returns the order IDs."""
     client, sent = WhatsAppClient(db, seller_id), []
     for order in db.orders.find({"seller_id": seller_id, "status": "out_for_delivery"}):
-        c = _customer(db, order["customer_id"])
+        c = _customer(db, seller_id, order["customer_id"])
         s = order.get("shipment") or {}
         params = [
             c.get("name", "there").split()[0],
@@ -78,7 +78,7 @@ def cod_confirmations(db: Database, seller_id: str) -> list[str]:
     ):
         if order["order_id"] in done:
             continue
-        c = _customer(db, order["customer_id"])
+        c = _customer(db, seller_id, order["customer_id"])
         params = [
             c.get("name", "there").split()[0],
             order["order_id"],

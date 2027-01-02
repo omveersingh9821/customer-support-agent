@@ -31,7 +31,7 @@ from collections.abc import Iterator
 import anthropic
 from pymongo.database import Database
 
-from agent import guards, handoff, llm, loop, memory, providers, router, telemetry, tools
+from agent import guards, handoff, llm, loop, memory, metering, providers, router, telemetry, tools
 from agent.prompts import render_system_prompt
 from store import chats
 
@@ -102,7 +102,8 @@ def start_or_load(
 ) -> tuple[dict, bool]:
     if conversation_id:
         conversation = chats.get_conversation(db, conversation_id)
-        if conversation is None:
+        # Phase 11: a chat ID from another seller is "not found", never continued
+        if conversation is None or conversation["seller_id"] != seller_id:
             raise ChatError(f"Conversation {conversation_id} not found", status=404)
         return conversation, False
     seller = db.sellers.find_one({"seller_id": seller_id}, {"_id": 0})
@@ -179,13 +180,30 @@ def pending_news(db: Database, conversation_id: str) -> tuple[str | None, list, 
     return note, [u["_id"] for u in updates], [m["_id"] for m in thread]
 
 
+HANDOFF_SPEND_CAP = (
+    "Thanks for your message. I'm passing this chat to our support team, who will reply "
+    "here as soon as they can."
+)
+
+
 def stream_reply(
     db: Database,
     message: str,
     conversation_id: str | None = None,
     seller_id: str = DEFAULT_SELLER,
 ) -> Iterator[dict]:
-    """Yield {"type": "start"}, then {"type": "delta", "text"}..., then {"type": "done", ...}."""
+    """Yield {"type": "start"}, then {"type": "delta", "text"}..., then {"type": "done", ...}.
+    Phase 11: every finished turn is metered for its seller."""
+    for event in _stream_reply(db, message, conversation_id, seller_id):
+        if event["type"] == "done" and event.get("cost_inr"):
+            u = metering.record(db, seller_id, event["conversation_id"], event["cost_inr"])
+            event = {**event, "usage_alerts": u["alerts"]} if u["alerts"] else event
+        yield event
+
+
+def _stream_reply(
+    db: Database, message: str, conversation_id: str | None, seller_id: str
+) -> Iterator[dict]:
     message = message.strip()
     if not message:
         raise ChatError("Message is empty")
@@ -214,6 +232,24 @@ def stream_reply(
         conversation = chats.get_conversation(db, conversation_id)
         yield {"type": "compacted", "epoch": info["epoch"], "summary": info["summary"],
                "summarised_rows": info["summarised_rows"]}  # fmt: skip
+
+    if metering.over_cap(db, seller_id):
+        # Phase 11: the seller's monthly bot budget is used up. No model call; a human takes
+        # over (the message is kept for them), so the shopper is never left without a reply.
+        handoff.auto_handoff(
+            db, conversation_id, "spend_cap", "The seller's monthly bot budget is used up."
+        )
+        chats.append_thread(db, conversation, "shopper", message)
+        yield {"type": "delta", "text": HANDOFF_SPEND_CAP}
+        yield {
+            "type": "done",
+            "conversation_id": conversation_id,
+            "reply": HANDOFF_SPEND_CAP,
+            "handoff": "spend_cap",
+            "with_human": True,
+            "saved": True,
+        }
+        return
 
     if conversation["last_context_tokens"] > context_budget():
         # Don't spend money on a context that has outgrown its budget: hand off instead.

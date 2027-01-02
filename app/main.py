@@ -84,6 +84,30 @@ def root() -> RedirectResponse:
     return RedirectResponse("/console")
 
 
+@app.get("/healthz", include_in_schema=False)
+def healthz() -> dict:
+    """Liveness (Phase 11): the process answers. Doesn't touch the database, so a database
+    blip doesn't make the platform restart every container at once."""
+    return {"ok": True}
+
+
+@app.get("/readyz", include_in_schema=False)
+def readyz(database: StoreDB) -> JSONResponse:
+    """Readiness: can this container serve traffic (is the database reachable)?"""
+    try:
+        if db.is_real_mongo(database):
+            db.ping(database)
+        return JSONResponse({"ok": True})
+    except (PyMongoError, RuntimeError) as e:
+        return JSONResponse({"ok": False, "error": type(e).__name__}, status_code=503)
+
+
+@app.get("/portal", include_in_schema=False)
+def portal() -> FileResponse:
+    """Phase 11: the seller onboarding wizard (uses /api/portal with the seller's key)."""
+    return FileResponse(CONSOLE_HTML.parent.parent / "portal" / "index.html")
+
+
 @app.get("/console", include_in_schema=False)
 def console() -> FileResponse:
     return FileResponse(CONSOLE_HTML)
@@ -126,8 +150,8 @@ def status() -> dict:
 
 
 @app.get("/api/summary")
-def summary(database: StoreDB) -> dict:
-    return db.store_summary(database, as_dt(TODAY))
+def summary(database: StoreDB, seller_id: str = chat.DEFAULT_SELLER) -> dict:
+    return db.store_summary(database, as_dt(TODAY), seller_id)
 
 
 # ---------------------------------------------------------------- store
@@ -139,32 +163,37 @@ def list_orders(
     status: str | None = None,
     payment_mode: str | None = None,
     search: str | None = None,
+    seller_id: str = chat.DEFAULT_SELLER,
 ) -> list[dict]:
-    return db.list_orders(database, status=status, payment_mode=payment_mode, search=search)
+    return db.list_orders(
+        database, seller_id, status=status, payment_mode=payment_mode, search=search
+    )
 
 
 @app.get("/orders/{order_id}")
 @app.get("/api/orders/{order_id}")
-def get_order(order_id: str, database: StoreDB) -> dict:
-    order = db.get_order(database, order_id)
+def get_order(order_id: str, database: StoreDB, seller_id: str = chat.DEFAULT_SELLER) -> dict:
+    order = db.get_order(database, order_id, seller_id)
     if order is None:
         raise HTTPException(status_code=404, detail=f"Order {order_id} not found")
-    order["returns"] = list(database.returns.find({"order_id": order["order_id"]}, db.NO_ID))
+    order["returns"] = list(
+        database.returns.find({"seller_id": seller_id, "order_id": order["order_id"]}, db.NO_ID)
+    )
     return order
 
 
 @app.get("/api/customers/by-phone")
-def customer_by_phone(phone: str, database: StoreDB) -> dict:
-    customer = db.find_customer_by_phone(database, phone)
+def customer_by_phone(phone: str, database: StoreDB, seller_id: str = chat.DEFAULT_SELLER) -> dict:
+    customer = db.find_customer_by_phone(database, phone, seller_id)
     if customer is None:
         raise HTTPException(status_code=404, detail=f"No customer with phone {phone}")
-    customer["orders"] = db.list_orders_for_customer(database, customer["customer_id"])
+    customer["orders"] = db.list_orders_for_customer(database, customer["customer_id"], seller_id)
     return customer
 
 
 @app.get("/api/returns")
-def list_returns(database: StoreDB) -> list[dict]:
-    return list(database.returns.find({}, db.NO_ID).sort("return_id", 1))
+def list_returns(database: StoreDB, seller_id: str = chat.DEFAULT_SELLER) -> list[dict]:
+    return list(database.returns.find({"seller_id": seller_id}, db.NO_ID).sort("return_id", 1))
 
 
 @app.post("/api/seed")
@@ -654,4 +683,8 @@ async def attach_photo(conversation_id: str, database: StoreDB, file: UploadFile
 from app import channels_api  # noqa: E402
 
 app.include_router(channels_api.router)
+
+from app import seller_api  # noqa: E402 - Phase 11: the seller portal
+
+app.include_router(seller_api.router)
 app.mount("/widget", channels_api.widget_app)

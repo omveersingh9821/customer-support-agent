@@ -1,5 +1,7 @@
 # CI
-#   test        every push and PR: lint + offline tests (no keys, no network).
+#   test        every push and PR: lint + offline tests (no keys, no network), with the
+#               tenant-isolation suite as its own named step.
+#   docker      every push and PR: the image builds and starts.
 #   eval-gate   every PR (and by hand): the 40-case smoke set against the real model, compared
 #               with evals/baseline.json. The job FAILS if more than 2 of those cases that
 #               passed in the baseline now fail, so a change that lowers the score can't merge
@@ -26,7 +28,23 @@ jobs:
       - run: uv sync --locked
       - run: uv run ruff check .
       - run: uv run ruff format --check .
-      - run: uv run pytest -q
+      - name: Tenant isolation (two sellers, same order IDs and phones; every query audited)
+        run: uv run pytest -q tests/test_tenant_isolation.py
+      - name: All offline tests
+        run: uv run pytest -q
+
+  docker:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the image (API and worker share it)
+        run: docker build -t seller-support:ci .
+      - name: The image starts and answers /healthz
+        run: |
+          docker run -d --name api -p 8000:8000 -e CHANNEL_WORKER=off seller-support:ci
+          for i in $(seq 1 30); do curl -fs http://127.0.0.1:8000/healthz && exit 0; sleep 1; done
+          docker logs api; exit 1
 
   eval-gate:
     needs: test

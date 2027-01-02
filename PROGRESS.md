@@ -1,6 +1,6 @@
 # Progress
 
-Current phase: **Phase 11: Multi-tenant onboarding and deployment** (next). Phases 0 to 10 complete.
+Current phase: **all 12 phases built.** Phases 0 to 10 complete; Phase 11 built, with its pilot criterion waiting on real sellers.
 
 ## Phase 0
 
@@ -239,4 +239,23 @@ Key learnings:
 - One odd reply isn't a bug until measured (Hinglish drift: 1 in 20+).
 
 Stretch (not done yet): COD-to-prepaid nudges, NDR recovery, WhatsApp number as a verification factor.
+
+## Phase 11
+
+Status: **built; 2 of 3 exit criteria pass** (the third needs real pilot sellers). Notes: [docs/notes/phase-11.md](docs/notes/phase-11.md)
+
+- [x] A new seller goes from sign-up to a working agent in under 10 minutes, timed: 30 s and 25 s of system time in two real-model runs (18/20 and 20/20 generated tests passed). A person's own time isn't measured yet; `/portal` has a timer for the first real seller
+- [x] Tenant-isolation tests pass in CI: 18 tests (two sellers with identical order IDs and phones, a query auditor on every tenant query, portal 404s, per-seller memory, policies, WhatsApp routing, encrypted store tokens), a named CI step
+- [ ] Pilot sellers reach 50%+ automated resolution on WISMO and returns: not started (needs 3–5 real sellers); the weekly report `python -m onboarding.pilot` is ready
+
+Also: `TenantDB` tenant layer, per-seller unique indexes led by `seller_id`, seller keys (hashed), the 7-step `/portal` wizard with sandbox and go-live checklist, 20 auto-generated test questions grounded in the seller's own policies, per-seller monthly metering with 80%/100% alerts and a spend-cap handoff, Fernet-encrypted Shopify tokens, Dockerfile + compose (API + worker), `/healthz` and `/readyz`, a CI docker build job. 247 offline tests.
+
+Key learnings:
+
+- Make the safe way the only way: a tenant-scoped handle beats "remember to filter".
+- Test isolation with identical IDs in two tenants, and audit every query: it found a real unscoped fetch.
+- Return 404, not 403, for another tenant's IDs.
+- A test generator is a model too: keep only facts found in the source text.
+- One tenant's spending must not become everyone's problem: meter and cap per seller.
+- Liveness must not depend on the database; readiness should.
 

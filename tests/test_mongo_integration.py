@@ -38,7 +38,7 @@ def real_db():
 
 def test_seed_and_read_back(real_db):
     assert real_db.orders.count_documents({}) == 50
-    assert db.get_order(real_db, "ORD-1012")["customer"]["name"]
+    assert db.get_order(real_db, "ORD-1012", "desi-threads")["customer"]["name"]
 
 
 def test_indexes_exist(real_db):

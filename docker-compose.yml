@@ -1,0 +1,20 @@
+# Local staging-like run: API + worker, against your MongoDB Atlas (MONGODB_URI in .env).
+#   docker compose up --build
+# Production: the same two containers on any container platform, with secrets from a
+# secret manager (not a .env file) and at least 2 API replicas behind a load balancer.
+services:
+  api:
+    build: .
+    env_file: .env
+    environment:
+      CHANNEL_WORKER: "off"   # the worker container does the WhatsApp queue
+    ports: ["8000:8000"]
+    restart: unless-stopped
+
+  worker:
+    build: .
+    env_file: .env
+    command: ["python", "-m", "channels.worker"]
+    healthcheck: { disable: true }  # no HTTP port; the queue's leases recover a dead worker
+    restart: unless-stopped
+    depends_on: [api]

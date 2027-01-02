@@ -194,3 +194,13 @@ def matching_rule(action_type: str, facts: dict, approval_rules: list[dict]) -> 
             continue  # unknown category (e.g. some platforms): a person should look
         return rule.get("name", "rule")
     return None
+
+
+def validate_rules(rules) -> list[dict]:
+    """The seller's auto-approve rules: a list of {action: return|cancel, ...}. [] = the
+    seller approves everything. Raises ValueError for anything else."""
+    if not isinstance(rules, list) or any(
+        not isinstance(r, dict) or r.get("action") not in ("return", "cancel") for r in rules
+    ):
+        raise ValueError("approval_rules: a list of {action: return|cancel, ...}")
+    return rules

@@ -74,8 +74,9 @@ class MongoStore:
         pickup = store_today() + timedelta(days=2)
         if pickup.weekday() == 6:  # no pickups on Sunday
             pickup += timedelta(days=1)
+        number = self.db.returns.count_documents({"seller_id": self.seller_id}) + 1
         doc = {
-            "return_id": f"RET-{self.db.returns.count_documents({}) + 1:03d}",
+            "return_id": f"RET-{number:03d}",
             "seller_id": self.seller_id,
             "order_id": order_id,
             "customer_id": customer_id,

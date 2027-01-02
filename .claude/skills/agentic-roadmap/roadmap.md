@@ -418,6 +418,8 @@ Note (built): LangGraph 1.3 with `langgraph-checkpoint-mongodb` 0.5 (`MongoDBSav
 
 **Stretch:** a seller-facing analytics page: top questions, resolution rate, hours saved, revenue recovered.
 
+> **Build note (Phase 11):** `store/tenant.py` (TenantDB: scoped reads, stamped writes, deny by default), per-seller unique indexes, `onboarding/` (sign-up, hashed seller keys, checklist, demo/Shopify store with Fernet-encrypted tokens via `SECRETS_KEY`, grounded test generation, pilot report), `agent/metering.py` (monthly usage, alerts, spend-cap handoff), `app/seller_api.py` + `/portal`, Docker (one image: API + worker), `/healthz` and `/readyz`. Redis was skipped: the Phase 10 MongoDB queue covers it. `tests/test_tenant_isolation.py` uses a twin seller with identical IDs and audits every tenant query. The pilot criterion needs real sellers.
+
 ## Agentic engineer skills checklist
 
 | Skill | Where you learn it | Proof you have it |

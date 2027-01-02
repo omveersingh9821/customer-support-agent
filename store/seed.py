@@ -202,11 +202,38 @@ def build_documents() -> dict[str, list[dict]]:
     return {"sellers": sellers, "customers": customers, "orders": orders, "returns": returns}
 
 
-def seed(db: Database, validators: bool = True) -> None:
-    """Replace the store's contents with the seeded documents."""
+def build_tenant(seller_id: str, name: str, awb_prefix: str = "X") -> dict[str, list[dict]]:
+    """A second store for multi-tenant tests (Phase 11): a copy of Desi Threads with the SAME
+    order IDs, customer IDs and phone numbers, under another seller. The hardest isolation
+    case: Priya's phone and ORD-1012 exist in both stores, so any query missing seller_id
+    shows up. AWBs differ (they are courier-wide, so unique across sellers)."""
+    import copy
+
+    docs = copy.deepcopy(build_documents())
+    for rows in docs.values():
+        for d in rows:
+            d["seller_id"] = seller_id
+    seller = docs["sellers"][0]
+    seller.update(name=name, support_tone="friendly, brief")
+    seller["whatsapp"] = {
+        "phone_number_id": f"PNID-{seller_id.upper()}",
+        "display_phone": "+91 97000 00000",
+        "approvers": ["919700000099"],
+    }
+    for order in docs["orders"]:
+        order["amount_inr"] += 100  # so a leak is visible in amounts too
+        if order["shipment"]:
+            order["shipment"]["awb"] = awb_prefix + order["shipment"]["awb"]
+    return docs
+
+
+def seed(db: Database, validators: bool = True, documents: dict | None = None) -> None:
+    """Replace one seller's store with the seeded documents (other sellers are untouched)."""
     ensure_schema(db, validators=validators)
-    for name, docs in build_documents().items():
-        db[name].delete_many({})  # re-seeding gives a clean, identical store
+    documents = documents or build_documents()
+    seller_id = documents["sellers"][0]["seller_id"]
+    for name, docs in documents.items():
+        db[name].delete_many({"seller_id": seller_id})  # re-seeding: clean, identical store
         # insert_many adds an _id to each dict, so insert copies: keep our documents clean
         db[name].insert_many([dict(d) for d in docs])
 

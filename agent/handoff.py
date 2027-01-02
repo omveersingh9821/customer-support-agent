@@ -31,6 +31,7 @@ REASONS = [
     "policy_exception",
     "verification_failed",
     "too_long",
+    "spend_cap",
     "bot_error",
 ]
 MAX_SUMMARY_WORDS = 60
@@ -68,7 +69,9 @@ def active(db: Database, conversation_id: str) -> dict | None:
 
 def _facts(db: Database, conversation: dict) -> dict:
     cid = conversation.get("verified_customer_id")
-    customer = cid and db.customers.find_one({"customer_id": cid}, {"_id": 0, "name": 1})
+    customer = cid and db.customers.find_one(
+        {"seller_id": conversation["seller_id"], "customer_id": cid}, {"_id": 0, "name": 1}
+    )
     actions = list(
         db.pending_actions.find(
             {"conversation_id": conversation["conversation_id"]},
@@ -178,6 +181,7 @@ def auto_handoff(db: Database, conversation_id: str, reason: str, detail: str) -
     nexts = {
         "verification_failed": "Verify the shopper by phone call before sharing any details.",
         "too_long": "Read the last few messages and reply to the open question.",
+        "spend_cap": "The monthly bot budget is used up: reply yourself, or raise the cap.",
         "bot_error": "Answer the shopper's last message; the bot could not finish it.",
         "cannot_resolve": "Complete the request manually in the store admin, then reply.",
         "legal_or_safety": "Escalate to the store owner; reply calmly and do not argue.",
