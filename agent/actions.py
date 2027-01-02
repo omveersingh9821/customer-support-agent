@@ -22,7 +22,7 @@ _ORDER_ID = {
     "type": "string",
     "minLength": 3,
     "maxLength": 20,
-    "description": "The order ID, e.g. ORD-1012.",
+    "description": "The order ID: ORD- followed by digits (e.g. ORD-0000).",
 }
 
 DEFINITIONS = [

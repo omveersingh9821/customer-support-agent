@@ -165,6 +165,15 @@ def append_thread(db: Database, conversation: dict, sender: str, text: str) -> N
     )
 
 
+def last_reply_seq(db: Database, conversation_id: str) -> int | None:
+    row = db.messages.find_one(
+        {"conversation_id": conversation_id, "role": "assistant", "kind": "message"},
+        {"seq": 1},
+        sort=[("seq", DESCENDING)],
+    )
+    return row and row["seq"]
+
+
 def save_trace(db: Database, conversation: dict, turn: int, end: str, trace: list[dict]) -> None:
     """Every step of one turn (model calls and tool calls), for debugging and the console."""
     db.traces.insert_one(

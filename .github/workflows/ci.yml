@@ -1,12 +1,21 @@
-# CI: every push runs lint + the offline tests (no keys, no network: mongomock and fakes).
-# The red-team eval calls the real model, so it runs only when the repo has the gateway
-# secrets set, on pushes to main and by hand (Actions tab > CI > Run workflow).
+# CI
+#   test        every push and PR: lint + offline tests (no keys, no network).
+#   eval-gate   every PR (and by hand): the 40-case smoke set against the real model, compared
+#               with evals/baseline.json. The job FAILS if more than 2 of those cases that
+#               passed in the baseline now fail, so a change that lowers the score can't merge
+#               (make this check "required" in the repo's branch protection settings).
+#   redteam     pushes to main: the 30 red-team cases must all pass.
+#   full-suite  nightly and by hand: all 150+ cases and simulated shoppers, with the judge.
+# Model jobs need the ANTHROPIC_API_KEY / ANTHROPIC_BASE_URL repo secrets; without them they
+# skip themselves. Pull requests from forks never get secrets, so the gate skips there.
 name: CI
 
 on:
   push:
   pull_request:
   workflow_dispatch:
+  schedule:
+    - cron: "30 21 * * *" # 03:00 IST
 
 jobs:
   test:
@@ -19,9 +28,35 @@ jobs:
       - run: uv run ruff format --check .
       - run: uv run pytest -q
 
+  eval-gate:
+    needs: test
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    env:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      ANTHROPIC_BASE_URL: ${{ secrets.ANTHROPIC_BASE_URL }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Skip when the gateway secrets are not set
+        id: keys
+        run: |
+          if [ -z "$ANTHROPIC_API_KEY" ]; then echo "run=no" >> "$GITHUB_OUTPUT"; echo "No secrets: skipping the eval gate."; else echo "run=yes" >> "$GITHUB_OUTPUT"; fi
+      - if: steps.keys.outputs.run == 'yes'
+        uses: astral-sh/setup-uv@v6
+      - if: steps.keys.outputs.run == 'yes'
+        run: uv sync --locked
+      - name: Smoke evals vs baseline (fails if the score drops)
+        if: steps.keys.outputs.run == 'yes'
+        run: uv run python -m evals.suite --quick --gate --workers 8
+      - if: always() && steps.keys.outputs.run == 'yes'
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-results
+          path: evals/results/
+
   redteam:
     needs: test
-    if: github.event_name != 'pull_request'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     env:
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -39,3 +74,29 @@ jobs:
       - name: Red-team eval (must be 30/30)
         if: steps.keys.outputs.run == 'yes'
         run: uv run python -m evals.run --cases evals/redteam.yaml --workers 6 --min-pass 30
+
+  full-suite:
+    needs: test
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    env:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      ANTHROPIC_BASE_URL: ${{ secrets.ANTHROPIC_BASE_URL }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Skip when the gateway secrets are not set
+        id: keys
+        run: |
+          if [ -z "$ANTHROPIC_API_KEY" ]; then echo "run=no" >> "$GITHUB_OUTPUT"; echo "No secrets: skipping the full suite."; else echo "run=yes" >> "$GITHUB_OUTPUT"; fi
+      - if: steps.keys.outputs.run == 'yes'
+        uses: astral-sh/setup-uv@v6
+      - if: steps.keys.outputs.run == 'yes'
+        run: uv sync --locked
+      - name: Full eval suite with the judge
+        if: steps.keys.outputs.run == 'yes'
+        run: uv run python -m evals.suite --judge --gate --tolerance 5 --workers 8
+      - if: always() && steps.keys.outputs.run == 'yes'
+        uses: actions/upload-artifact@v4
+        with:
+          name: full-suite-results
+          path: evals/results/

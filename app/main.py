@@ -169,6 +169,7 @@ PHASE5_COLLECTIONS = [
     "customer_profiles",  # Phase 7
     "policy_gaps",
     "faq_suggestions",
+    "feedback",  # Phase 8
 ]
 
 
@@ -544,6 +545,60 @@ def decide_faq(suggestion_id: str, body: FaqDecision, database: StoreDB) -> dict
     if out.get("document"):
         out["document"] = {k: v for k, v in out["document"].items() if k != "_id"}
     return out
+
+
+# ---------------------------------------------------------------- metrics + feedback (Phase 8)
+
+
+@app.get("/api/metrics")
+def metrics_all(database: StoreDB, days: int = 30) -> dict:
+    from agent import metrics
+
+    return {"days": days, "sellers": metrics.seller_metrics(database, days)}
+
+
+@app.get("/api/metrics/{seller_id}/daily")
+def metrics_daily(seller_id: str, database: StoreDB, days: int = 14) -> list[dict]:
+    from agent import metrics
+
+    return metrics.daily(database, seller_id, days)
+
+
+class Feedback(BaseModel):
+    rating: Literal["up", "down"]
+    comment: str | None = Field(default=None, max_length=500)
+
+
+@app.post("/api/conversations/{conversation_id}/messages/{seq}/feedback")
+def feedback(conversation_id: str, seq: int, body: Feedback, database: StoreDB) -> dict:
+    from agent import metrics
+
+    try:
+        doc = metrics.record_feedback(database, conversation_id, seq, body.rating, body.comment)
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
+    return {k: v for k, v in doc.items() if k != "_id"}
+
+
+@app.get("/api/feedback")
+def feedback_queue(database: StoreDB, seller_id: str | None = None) -> list[dict]:
+    from agent import metrics
+
+    return metrics.review_queue(database, seller_id)
+
+
+class Triage(BaseModel):
+    action: Literal["dismiss", "add_to_evals"]
+
+
+@app.post("/api/feedback/{conversation_id}/{seq}/triage")
+def feedback_triage(conversation_id: str, seq: int, body: Triage, database: StoreDB) -> dict:
+    from agent import metrics
+
+    try:
+        return metrics.triage(database, conversation_id, seq, body.action)
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
 
 
 @app.get("/api/chat/{conversation_id}/updates")

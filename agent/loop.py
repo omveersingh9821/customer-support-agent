@@ -58,7 +58,7 @@ def run_loop(
             break
 
         # 1. Ask the model. It sees the whole conversation plus this turn's steps so far.
-        t0 = time.perf_counter()
+        t0, t0_ns = time.perf_counter(), time.time_ns()
         with open_stream(
             **params,
             tools=tools.definitions(ctx),
@@ -87,6 +87,7 @@ def run_loop(
             "cost_usd": estimate_cost_usd(usage, final.model, params["model"]),
             "model": final.model,
             "request_id": request_id,
+            "started_ns": t0_ns,  # Phase 8: for tracing spans
         }
         trace.append(model_step)
         log.info(json.dumps(model_step))
@@ -113,7 +114,7 @@ def run_loop(
         results = []
         for call in calls:
             yield {"type": "tool_call", "step": step, "name": call.name, "input": call.input}
-            t1 = time.perf_counter()
+            t1, t1_ns = time.perf_counter(), time.time_ns()
             try:
                 output, is_error = tools.execute(ctx, call.name, call.input)
             except Exception as e:  # a bug or outage in OUR code: tell the model, keep going
@@ -131,6 +132,7 @@ def run_loop(
                 "output": output,
                 "is_error": is_error,
                 "latency_s": round(time.perf_counter() - t1, 3),
+                "started_ns": t1_ns,
             }
             trace.append(tool_step)
             log.info(json.dumps(tool_step, default=str))

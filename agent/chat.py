@@ -31,7 +31,7 @@ from collections.abc import Iterator
 import anthropic
 from pymongo.database import Database
 
-from agent import guards, handoff, llm, loop, memory, tools
+from agent import guards, handoff, llm, loop, memory, telemetry, tools
 from agent.prompts import render_system_prompt
 from store import chats
 
@@ -303,6 +303,7 @@ def stream_reply(
 
     turn = conversation["turns"] + 1
     chats.save_trace(db, conversation, turn, result["end"], result["trace"])
+    telemetry.export_turn(conversation, turn, result, {"guard.input": ",".join(verdict.labels)})
     if result["end"] != "done":
         # Refusal, step limit, timeout or a cut-off reply: answer safely and save nothing,
         # because a half-finished turn (a tool call without its result) would break history.
@@ -431,6 +432,11 @@ def stream_reply(
     )
 
     memory.log_policy_gap(db, ctx_conversation(db, conversation_id), message, reply, tool_names)
+    if turn == 1:  # Phase 8: first response time, for the dashboard
+        db.conversations.update_one(
+            {"conversation_id": conversation_id},
+            {"$set": {"first_response_s": result["first_token_s"]}},
+        )
     if update_ids:
         db.store_updates.update_many({"_id": {"$in": update_ids}}, {"$set": {"delivered": True}})
     if thread_ids:
@@ -464,7 +470,9 @@ def stream_reply(
         "guard": {"input": verdict.labels, "output_rewrite": bool(guard_note)},
         "turn": turn,
         "user_tokens": user_tokens,
-        "trace": result["trace"],
+        "trace": guards.mask_obj(result["trace"]),
+        "message_seq": chats.last_reply_seq(db, conversation_id),  # for thumbs up/down
+        "first_token_s": result["first_token_s"],
         **{
             k: final_row[k]
             for k in (

@@ -328,6 +328,8 @@ Note (built): LangGraph 1.3 with `langgraph-checkpoint-mongodb` 0.5 (`MongoDBSav
 
 **Stretch:** run the same eval suite against two prompts in an A/B test on live traffic.
 
+> **Build note (Phase 8):** `python -m evals.suite` is the one runner (`--quick`, `--judge`, `--gate`, `--update-baseline`); update `evals/baseline.json` only on purpose. The judge (`evals/judge.py`, Sonnet 5.5) must be re-calibrated (`--calibrate`) after rubric changes. Scenario outcomes are checked by the judge model, not the simulated shopper. Tracing is OpenTelemetry (set `OTEL_EXPORTER_OTLP_ENDPOINT`); no shopper data on spans.
+
 ## Phase 9: Multi-provider, cost and latency (week 13)
 
 **Goal:** the agent runs on Claude, OpenAI or Gemini behind one interface; cheap fast models handle simple turns, a stronger model handles hard ones; if a provider is down, traffic fails over.

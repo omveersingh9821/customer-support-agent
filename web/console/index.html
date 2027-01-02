@@ -129,6 +129,8 @@
   .badge.hot { background: var(--accent); color: #fff; border-color: var(--accent); }
   .bubble.typing::after { content: "▍"; animation: blink 1s steps(1) infinite; color: var(--accent); }
   @keyframes blink { 50% { opacity: 0; } }
+  .btn.small { padding: 1px 7px; font-size: 12px; }
+  .card.inner { margin: 8px 0; padding: 10px; }
   .meta { font-size: 11.5px; color: var(--muted); margin: 0 4px 8px; font-variant-numeric: tabular-nums; }
   .meta.user { align-self: flex-end; } .meta.bot { align-self: flex-start; }
   /* policies (Phase 3) */
@@ -159,7 +161,7 @@
 <body>
 <header>
   <h1>Support Agent Console <span>· Desi Threads</span></h1>
-  <span class="phase">Phase 7</span>
+  <span class="phase">Phase 8</span>
   <div class="status">
     <span class="pill" id="pill-store"><span class="dot"></span><span>Store: checking…</span></span>
     <span class="pill" id="pill-llm"><span class="dot"></span><span>LLM: checking…</span></span>
@@ -173,6 +175,7 @@
   <button data-tab="customers">Customer lookup</button>
   <button data-tab="ask">Ask Claude</button>
   <button data-tab="tools">Store tools</button>
+  <button data-tab="dash">Dashboard</button>
 </nav>
 
 <main>
@@ -366,6 +369,21 @@
   </section>
 
   <!-- TOOLS -->
+  <section class="tab" id="tab-dash">
+    <div class="card">
+      <h2>Support metrics <span class="hint">(last <select id="dash-days"><option>7</option><option selected>30</option><option>90</option></select> days)</span></h2>
+      <p class="hint">A ticket is one chat with at least one bot reply. Resolved = no handoff and no thumbs down. Cost is model spend at list prices.</p>
+      <div id="dash-table"></div>
+      <h3>Per day</h3>
+      <div id="dash-daily"></div>
+    </div>
+    <div class="card">
+      <h2>Review queue <span class="hint">(thumbs-down replies)</span></h2>
+      <p class="hint">Dismiss, or turn the chat into a draft eval case in <code>evals/from_feedback.yaml</code>; write what the reply should say, then remove <code>draft</code>.</p>
+      <div id="dash-queue"></div>
+    </div>
+  </section>
+
   <section class="tab" id="tab-tools">
     <div class="grid2">
       <div class="card">
@@ -438,6 +456,7 @@ document.querySelectorAll("nav button").forEach((b) => b.addEventListener("click
   document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t.id === "tab-" + b.dataset.tab));
   if (b.dataset.tab === "tools") loadTools();
   if (b.dataset.tab === "inbox") loadInbox();
+  if (b.dataset.tab === "dash") loadDash();
 }));
 
 // ---------------------------------------------------------------- status
@@ -792,6 +811,24 @@ function addBubble(role, text, cls = "") {
   box.append(b); box.scrollTop = box.scrollHeight;
   return b;
 }
+// Phase 8: thumbs up / down on a bot reply, feeding the review queue.
+function addThumbs(cid, seq) {
+  if (!seq) return;
+  const note = h("span", { class: "hint" });
+  const vote = (rating) => async () => {
+    let comment = null;
+    if (rating === "down") comment = prompt("What was wrong with this reply? (optional)") || null;
+    try {
+      await api(`/api/conversations/${cid}/messages/${seq}/feedback`, { method: "POST", body: JSON.stringify({ rating, comment }) });
+      note.textContent = rating === "up" ? " thanks!" : " sent to the review queue";
+    } catch (e) { showError(e.message); }
+  };
+  const m = h("div", { class: "meta bot" },
+    h("button", { class: "btn small", title: "Good reply", onclick: vote("up") }, "👍"), " ",
+    h("button", { class: "btn small", title: "Bad reply", onclick: vote("down") }, "👎"), note);
+  $("#msgs").append(m);
+}
+
 function addMeta(role, text) {
   const m = h("div", { class: `meta ${role}` }, text);
   $("#msgs").append(m); $("#msgs").scrollTop = $("#msgs").scrollHeight;
@@ -972,7 +1009,7 @@ function handleChatEvent(ev, bot, userText) {
     }
     const userMeta = $("#msgs").querySelectorAll(".bubble.user");
     userMeta[userMeta.length - 1].after(h("div", { class: "meta user" }, `~${ev.user_tokens} tokens added to context`));
-    addMeta("bot", botMeta(ev)); addTrace(ev.trace);
+    addMeta("bot", botMeta(ev)); addThumbs(ev.conversation_id, ev.message_seq); addTrace(ev.trace);
     state.chat.turns.push(ev); state.chat.budget = ev.context_budget;
     renderChatSide(ev.context_budget);
     if (ev.turn === 1) api(`/api/conversations/${ev.conversation_id}`).then((c) => { $("#chat-system").textContent = c.system_prompt; });
@@ -1211,6 +1248,48 @@ $("#pol-upload").addEventListener("click", uploadPolicy);
   if (s && s.store.ok) { loadSummary(); loadOrders(); loadConversations(); loadPolicies(); loadConnectors(); }
   else { $("#orders-body").replaceChildren(h("tr", {}, h("td", { colspan: 8, class: "empty" }, "Store unavailable: see the message above."))); }
 })();
+
+// ---------------------------------------------------------------- Phase 8: dashboard
+const pct = (x) => (x == null ? "–" : Math.round(x * 100) + "%");
+async function loadDash() {
+  const days = $("#dash-days").value;
+  try {
+    const m = await api(`/api/metrics?days=${days}`);
+    const cols = [["seller_id", "Seller"], ["tickets", "Tickets"], ["automated_resolution_rate", "Resolved by bot"],
+      ["handoff_rate", "Handoff rate"], ["csat", "CSAT 👍"], ["cost_per_ticket_inr", "₹ / ticket"],
+      ["cost_per_resolved_inr", "₹ / resolved"], ["first_response_s_median", "First reply (median s)"], ["avg_turns", "Avg turns"]];
+    const fmt = (k, v) => (k.endsWith("_rate") || k === "csat" ? pct(v) : v == null ? "–" : k.includes("inr") ? fmtInr(v) : v);
+    $("#dash-table").replaceChildren(m.sellers.length ? h("table", {},
+      h("thead", {}, h("tr", {}, ...cols.map(([, t]) => h("th", {}, t)))),
+      h("tbody", {}, ...m.sellers.map((r) => h("tr", {}, ...cols.map(([k]) => h("td", {}, String(fmt(k, r[k])))))))) :
+      h("p", { class: "hint" }, "No chats in this period yet."));
+    const seller = m.sellers[0] && m.sellers[0].seller_id;
+    if (seller) {
+      const d = await api(`/api/metrics/${seller}/daily?days=14`);
+      const max = Math.max(1, ...d.map((x) => x.tickets));
+      $("#dash-daily").replaceChildren(h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Day"), h("th", {}, "Tickets"), h("th", {}, ""), h("th", {}, "Handoffs"), h("th", {}, "₹"))),
+        h("tbody", {}, ...d.map((x) => h("tr", {}, h("td", {}, x.day), h("td", {}, String(x.tickets)),
+          h("td", {}, h("div", { style: `background:var(--accent,#4a7);height:8px;border-radius:3px;width:${Math.round(120 * x.tickets / max)}px` })),
+          h("td", {}, String(x.handoffs)), h("td", {}, fmtInr(x.cost_inr)))))));
+    }
+    const q = await api("/api/feedback");
+    $("#dash-queue").replaceChildren(...(q.length ? q.map((f) => h("div", { class: "card inner" },
+      h("div", { class: "hint" }, `${f.seller_id} · ${f.conversation_id} · reply #${f.seq}` + (f.comment ? ` · "${f.comment}"` : "")),
+      h("p", {}, h("b", {}, "Shopper: "), f.question || "–"),
+      h("p", {}, h("b", {}, "Bot: "), f.reply || "–"),
+      h("button", { class: "btn", onclick: () => triage(f, "add_to_evals") }, "Add to evals"), " ",
+      h("button", { class: "btn", onclick: () => triage(f, "dismiss") }, "Dismiss"))) :
+      [h("p", { class: "hint" }, "Nothing to review.")]));
+  } catch (e) { showError(e.message); }
+}
+async function triage(f, action) {
+  try {
+    const r = await api(`/api/feedback/${f.conversation_id}/${f.seq}/triage`, { method: "POST", body: JSON.stringify({ action }) });
+    if (r.case_id) alert(`Draft eval case ${r.case_id} written to evals/from_feedback.yaml`);
+    loadDash();
+  } catch (e) { showError(e.message); }
+}
+$("#dash-days").addEventListener("change", loadDash);
 </script>
 </body>
 </html>

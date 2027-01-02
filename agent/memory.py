@@ -57,12 +57,15 @@ def ensure_memory_schema(db: Database) -> None:
     db.faq_suggestions.create_index([("seller_id", 1), ("status", 1)])
 
 
-def small_model_json(system: str, user: str, schema: dict, max_tokens: int = 800) -> tuple:
+def small_model_json(
+    system: str, user: str, schema: dict, max_tokens: int = 800, model: str | None = None
+) -> tuple:
     """One structured call to the small model. Returns (parsed JSON, cost in USD)."""
     from agent import llm
 
+    model = model or SMALL_MODEL
     response = llm.get_client().messages.create(
-        model=SMALL_MODEL,
+        model=model,
         max_tokens=max_tokens,
         system=system,
         output_config={"effort": "low", "format": {"type": "json_schema", "schema": schema}},
@@ -70,8 +73,10 @@ def small_model_json(system: str, user: str, schema: dict, max_tokens: int = 800
     )
     from agent.pricing import estimate_cost_usd
 
-    text = next(b.text for b in response.content if b.type == "text")
-    return json.loads(text), estimate_cost_usd(response.usage, SMALL_MODEL)
+    text = next((b.text for b in response.content if b.type == "text"), None)
+    if text is None:  # e.g. stop_reason "refusal": say so instead of a bare StopIteration
+        raise ValueError(f"small model returned no text (stop_reason={response.stop_reason})")
+    return json.loads(text), estimate_cost_usd(response.usage, model)
 
 
 # ---------------------------------------------------------------- 1. compaction

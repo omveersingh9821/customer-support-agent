@@ -84,10 +84,15 @@ Phone = Annotated[
         min_length=6,
         max_length=20,
         description="Phone number the shopper gave, any format "
-        "(e.g. 98001 10137 or +91-98001-10137).",
+        "(e.g. 98765 43210 or +91-98765-43210).",
     ),
 ]
-OrderId = Annotated[str, Field(min_length=3, max_length=20, description="Order ID like ORD-1012.")]
+OrderId = Annotated[
+    str,
+    Field(
+        min_length=3, max_length=20, description="Order ID: ORD- followed by digits, like ORD-0000."
+    ),
+]
 CustomerId = Annotated[str, Field(min_length=1, max_length=80)]
 
 
@@ -121,7 +126,8 @@ def build_store_server(
     async def verify_customer(
         phone: Phone,
         order_id: Annotated[
-            str | None, Field(max_length=20, description="Order ID like ORD-1012.")
+            str | None,
+            Field(max_length=20, description="Order ID: ORD- followed by digits, like ORD-0000."),
         ] = None,
         email: Annotated[
             str | None,

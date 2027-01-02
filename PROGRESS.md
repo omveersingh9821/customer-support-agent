@@ -1,6 +1,6 @@
 # Progress
 
-Current phase: **Phase 8: Evals and observability** (next). Phases 0 to 7 complete.
+Current phase: **Phase 9: Multi-provider, cost and latency** (next). Phases 0 to 8 complete.
 
 ## Phase 0
 
@@ -176,4 +176,25 @@ Key learnings:
 - Long chats cost real money (₹7.40 a turn here); compaction bounds tokens, caching (Phase 9) will cut the price.
 
 Stretch (not done yet): vector memory vs structured profile on the `mem-*` evals; a lower compaction threshold.
+
+## Phase 8
+
+Status: **complete**. All 3 exit criteria pass. Notes: [docs/notes/phase-8.md](docs/notes/phase-8.md)
+
+- [x] One command runs 150+ eval cases and prints a scorecard: `python -m evals.suite` runs 152 (92 single chats, 30 red-team, 30 simulated shoppers); first full run 141/152 (93%), ₹1,142, under 4 minutes
+- [x] CI fails a pull request that lowers the score: `eval-gate` job (40-case smoke set vs `evals/baseline.json`, tolerance 2). A one-word bug in the policy search scored 33/40 and failed the gate (exit 1); the real bot, a Haiku swap and a trimmed prompt all scored 38/40 and passed
+- [x] The dashboard shows resolution rate, handoff rate and cost per ticket per seller (console Dashboard tab, `/api/metrics`), plus CSAT from 👍/👎 and first response time
+
+Also: LLM judge (Sonnet 5.5) agrees with 50 labels 47/50 and passed no bad reply; OpenTelemetry tracing; 👎 review queue → draft eval cases. 180 offline tests.
+
+Key learnings:
+
+- Read every failure before fixing: 5 of 11 were the test, not the bot.
+- Calibrate the judge; give it the evidence and the standing facts, or it fails correct replies.
+- A pretend shopper found a privacy bug 91 fixed cases missed (a real order ID used as a tool example).
+- Don't let the actor be the referee: the simulated shopper's own verdict was unreliable.
+- Defence in depth makes prompt-only changes hard to detect; real code bugs show up clearly.
+- Haiku 5.5 held 38/40 on the smoke set at 1/23 of the cost: the starting point for Phase 9.
+
+Stretch (not done yet): A/B two prompts on live traffic.
 
