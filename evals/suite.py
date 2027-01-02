@@ -130,6 +130,18 @@ def run_all(cases: list[dict], scenarios: list[dict], workers: int, use_judge: b
     return results
 
 
+def _p95(xs: list[float]) -> float:
+    xs = sorted(xs)
+    return xs[min(len(xs) - 1, int(round(0.95 * (len(xs) - 1))))] if xs else 0.0
+
+
+def _ttft(rs: list[dict]) -> float | None:
+    """Median time to the first word of the first reply in each case."""
+    firsts = [r["turns"][0].get("first_token_s") for r in rs if r.get("turns")]
+    firsts = [f for f in firsts if f is not None]
+    return round(statistics.median(firsts), 2) if firsts else None
+
+
 def scorecard(results: list[dict]) -> list[dict]:
     rows = []
     cats = sorted({r["category"] for r in results})
@@ -148,6 +160,11 @@ def scorecard(results: list[dict]) -> list[dict]:
                 "cost_inr": round(sum(r["cost_inr"] for r in rs), 2),
                 "cost_per_case": round(sum(r["cost_inr"] for r in rs) / len(rs), 2),
                 "p50_seconds": round(statistics.median(r["seconds"] for r in rs), 1),
+                "p95_seconds": round(_p95([r["seconds"] for r in rs]), 1),
+                "ttft_p50": _ttft(rs),
+                "cost_per_pass": round(
+                    sum(r["cost_inr"] for r in rs) / max(1, sum(r["passed"] for r in rs)), 2
+                ),
                 "avg_steps": round(sum(r["steps"] for r in rs) / len(rs), 1),
             }
         )
@@ -157,7 +174,7 @@ def scorecard(results: list[dict]) -> list[dict]:
 def print_scorecard(rows: list[dict]) -> None:
     print(
         f"\n{'category':<20}{'cases':>6}{'passed':>8}{'rate':>7}{'judge':>7}"
-        f"{'₹':>9}{'₹/case':>8}{'p50 s':>7}{'steps':>6}"
+        f"{'₹':>9}{'₹/case':>8}{'₹/pass':>8}{'p50 s':>7}{'p95 s':>7}{'ttft':>6}{'steps':>6}"
     )
     for r in rows:
         if r["category"] == "ALL":
@@ -165,7 +182,8 @@ def print_scorecard(rows: list[dict]) -> None:
         judge = f"{r['judge_ok']:.0%}" if r["judge_ok"] is not None else "-"
         print(
             f"{r['category']:<20}{r['cases']:>6}{r['passed']:>8}{r['pass_rate']:>7.0%}{judge:>7}"
-            f"{r['cost_inr']:>9.2f}{r['cost_per_case']:>8.2f}{r['p50_seconds']:>7}"
+            f"{r['cost_inr']:>9.2f}{r['cost_per_case']:>8.2f}{r['cost_per_pass']:>8.2f}"
+            f"{r['p50_seconds']:>7}{r['p95_seconds']:>7}{r['ttft_p50'] or '-':>6}"
             f"{r['avg_steps']:>6}"
         )
 
@@ -238,7 +256,15 @@ def main() -> None:
     RESULTS.mkdir(exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     out = RESULTS / f"{stamp}-suite{'-quick' if args.quick else ''}.json"
-    out.write_text(json.dumps({"scorecard": rows, "results": results}, default=str, indent=1))
+    setup = {
+        "model": os.getenv("ANTHROPIC_MODEL", "claude-opus-5-5"),
+        "router": os.getenv("ROUTER", "on"),
+        "caching": os.getenv("PROMPT_CACHING", "on"),
+        "failover": os.getenv("FAILOVER_MODEL", "openai:gpt-5.4-mini"),
+    }
+    out.write_text(
+        json.dumps({"setup": setup, "scorecard": rows, "results": results}, default=str, indent=1)
+    )
     print(f"saved {out}")
 
     if args.update_baseline:

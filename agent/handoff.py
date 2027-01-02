@@ -124,12 +124,38 @@ def create(
     return card
 
 
+CARD_FIELDS = ("customer_intent", "summary", "tried", "suggested_next")
+_LEAKED = re.compile(r"</\w+>\s*<parameter name=\"(\w+)\">")
+
+
+def repair_card(args: dict) -> dict:
+    """Small models sometimes write tool-call markup inside a field, e.g.
+    summary = '... </summary>\n<parameter name="tried">Verified, tracked.' which leaves
+    "tried" empty. Split such text back into the right fields."""
+    out = dict(args)
+    for name in CARD_FIELDS:
+        text = out.get(name)
+        if not isinstance(text, str) or not _LEAKED.search(text):
+            continue
+        parts = _LEAKED.split(text)  # [own text, field, value, field, value, ...]
+        out[name] = parts[0].strip()
+        for field_name, value in zip(parts[1::2], parts[2::2], strict=False):
+            value = re.sub(r"</?\w+>\s*$", "", value).strip()
+            if field_name in CARD_FIELDS and not (out.get(field_name) or "").strip():
+                out[field_name] = value
+    return out
+
+
 def validate_card(
     customer_intent: str, summary: str, tried: str, suggested_next: str
 ) -> str | None:
     """Checked in code before a model-written card is accepted. None = fine."""
-    if not all(x and x.strip() for x in (customer_intent, summary, tried, suggested_next)):
-        return "All four fields are required."
+    values = dict(zip(CARD_FIELDS, (customer_intent, summary, tried, suggested_next), strict=True))
+    missing = [k for k, v in values.items() if not (v and v.strip())]
+    if missing:
+        return f"Missing: {', '.join(missing)}. Fill all four fields."
+    if any("<parameter" in v or "</" in v for v in values.values()):
+        return "A field contains tool-call markup. Put plain text in each field."
     if words(summary) > MAX_SUMMARY_WORDS:
         return f"summary is {words(summary)} words; keep it under {MAX_SUMMARY_WORDS}."
     total = sum(words(x) for x in (customer_intent, summary, tried, suggested_next))

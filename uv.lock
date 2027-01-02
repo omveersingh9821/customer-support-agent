@@ -1373,6 +1373,23 @@ wheels = [
 ]
 
 [[package]]
+name = "openai"
+version = "3.77.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "anyio" },
+    { name = "httpx2" },
+    { name = "jiter" },
+    { name = "pydantic" },
+    { name = "sniffio" },
+    { name = "typing-extensions" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/67/5f/46570282996421bcfb641077943d1c8cb5b39abf9afe4d9a7ae792ae91af/openai-3.77.0.tar.gz", hash = "sha256:d3fe37f9ccab4603a33baa5e488223c18291def8bf9cd7ee37aa8c7524504cf5", size = 2827260, upload-time = "2026-12-30T20:53:36.841Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/46/3a/b2541b0d7d6b5575cc77c568c01541d217db25d7357a6c58cce0739bfd3e/openai-3.77.0-py3-none-any.whl", hash = "sha256:c3681a5d0a06f008d4f7e739305813d51a860b6344aa8271846315f1fab8929d", size = 2842708, upload-time = "2026-12-30T20:53:35.094Z" },
+]
+
+[[package]]
 name = "opentelemetry-api"
 version = "1.46.2"
 source = { registry = "https://pypi.org/simple" }
@@ -2168,6 +2185,7 @@ dependencies = [
     { name = "langchain-anthropic" },
     { name = "langgraph-checkpoint-mongodb" },
     { name = "mcp" },
+    { name = "openai" },
     { name = "opentelemetry-exporter-otlp-proto-http" },
     { name = "opentelemetry-sdk" },
     { name = "pydantic" },
@@ -2197,6 +2215,7 @@ requires-dist = [
     { name = "langchain-anthropic", specifier = ">=1.9.3" },
     { name = "langgraph-checkpoint-mongodb", specifier = ">=0.5.1" },
     { name = "mcp", specifier = ">=1.20" },
+    { name = "openai", specifier = ">=3.77.0" },
     { name = "opentelemetry-exporter-otlp-proto-http", specifier = ">=1.46.2" },
     { name = "opentelemetry-sdk", specifier = ">=1.46.2" },
     { name = "pydantic", specifier = ">=2.14.4" },

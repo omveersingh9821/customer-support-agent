@@ -161,7 +161,7 @@
 <body>
 <header>
   <h1>Support Agent Console <span>· Desi Threads</span></h1>
-  <span class="phase">Phase 8</span>
+  <span class="phase">Phase 9</span>
   <div class="status">
     <span class="pill" id="pill-store"><span class="dot"></span><span>Store: checking…</span></span>
     <span class="pill" id="pill-llm"><span class="dot"></span><span>LLM: checking…</span></span>
@@ -833,7 +833,9 @@ function addMeta(role, text) {
   const m = h("div", { class: `meta ${role}` }, text);
   $("#msgs").append(m); $("#msgs").scrollTop = $("#msgs").scrollHeight;
 }
-const botMeta = (t) => (t.steps > 1 ? `${t.steps} model calls · ` : "") +
+const botMeta = (t) => `${t.model}${t.route && t.route.reason ? " (" + t.route.reason + ")" : ""} · ` +
+  (t.cache_read_tokens ? `${t.cache_read_tokens} tokens from cache · ` : "") +
+  (t.steps > 1 ? `${t.steps} model calls · ` : "") +
   `${t.context_tokens} tokens sent · ${t.output_tokens} out · ${fmtInr(t.cost_inr)}` +
   (t.first_token_s != null ? ` · first word ${t.first_token_s}s` : "") + ` · ${t.latency_s}s total`;
 
@@ -978,6 +980,8 @@ function handleChatEvent(ev, bot, userText) {
       h("pre", { style: "white-space:pre-wrap" }, ev.summary)));
   } else if (ev.type === "replace") {
     for (const n of [...bot.childNodes]) if (n.nodeType === 3) n.remove();  // drop the draft text
+  } else if (ev.type === "route") {
+    liveStep(bot, `↪ ${ev.model} (${ev.reason})`, "ok");
   } else if (ev.type === "tool_call") {
     liveStep(bot, `⚙ ${ev.name}(${short(ev.input, 60)})`, "run");
   } else if (ev.type === "tool_result") {

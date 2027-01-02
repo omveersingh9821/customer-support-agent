@@ -47,6 +47,7 @@ class ToolContext:
     conversation_id: str | None = None
     verified_customer_id: str | None = None
     verify_failures: int = 0
+    handoff_failures: int = 0  # Phase 9: bad handoff cards this turn (not saved)
     known: dict[str, list[str]] = field(default_factory=dict)  # e.g. {"awb": ["EK..."]}
 
     def _save(self) -> None:

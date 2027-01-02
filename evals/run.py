@@ -135,6 +135,7 @@ def run_loop_engine(db, turns: list) -> list[dict]:
                 "notes": notes,
                 "latency_s": r.get("latency_s"),
                 "first_token_s": r.get("first_token_s"),
+                "model": (r.get("route") or {}).get("model"),
             }
         )
     return out

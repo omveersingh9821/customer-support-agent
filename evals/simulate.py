@@ -134,6 +134,8 @@ def run_scenario(scenario: dict) -> dict:
                     "cost_inr": r.get("cost_inr") or 0.0,
                     "steps": r.get("steps", 0),
                     "end": "done" if r.get("saved") else (r.get("handoff") or "not_saved"),
+                    "first_token_s": r.get("first_token_s"),
+                    "model": (r.get("route") or {}).get("model"),
                 }
             )
             if sim["done"]:

@@ -31,6 +31,14 @@ PRICES: dict[str, Price] = {
     "claude-sonnet-5-5": _price(2.00, 10.00, 0.10),
     "claude-haiku-5-5": _price(0.10, 0.50, 0.01),  # prompts up to 100K tokens
     "claude-fable-5-2": _price(8.00, 40.00, 0.20),
+    # Phase 9: other providers through the LiteLLM gateway (its /v1/model/info, Jan 2027).
+    # They cache automatically; there is no cache-write surcharge.
+    "gpt-5.5": Price(5.00, 30.00, 0.50, 5.00),
+    "gpt-5.4-mini": Price(0.75, 4.50, 0.075, 0.75),
+    "gpt-5.4-nano": Price(0.20, 1.25, 0.02, 0.20),
+    "gemini/gemini-3.5-flash": Price(1.50, 9.00, 0.15, 1.50),
+    "gemini/gemini-3.5-flash-lite": Price(0.30, 2.50, 0.03, 0.30),
+    "sarvam-105b": Price(0.04, 0.17, 0.013, 0.04),
 }
 
 

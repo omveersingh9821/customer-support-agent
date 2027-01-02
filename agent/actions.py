@@ -277,6 +277,7 @@ def _status(ctx) -> dict:
 def _handoff(ctx, args: dict) -> tuple[dict, bool]:
     if not ctx.conversation_id:
         return error("no_conversation", "Handoff needs a saved chat.", "Continue normally."), True
+    args = handoff.repair_card(args)
     problem = handoff.validate_card(
         args.get("customer_intent", ""),
         args.get("summary", ""),
@@ -284,7 +285,27 @@ def _handoff(ctx, args: dict) -> tuple[dict, bool]:
         args.get("suggested_next", ""),
     )
     if problem:
-        return error("card_too_long", problem, "Shorten it and call handoff_to_human again."), True
+        ctx.handoff_failures += 1
+        if ctx.handoff_failures < 2:
+            code = "card_too_long" if "words" in problem else "card_invalid"
+            return error(code, problem, "Fix it and call handoff_to_human again."), True
+        # Reaching a person matters more than a neat card: build it from the chat instead.
+        card = handoff.auto_handoff(
+            ctx.db,
+            ctx.conversation_id,
+            args.get("reason") or "shopper_asked",
+            (
+                args.get("summary")
+                or args.get("customer_intent")
+                or f"Bot's card was rejected: {problem}"
+            ),
+        )
+        return {
+            "handed_off": True,
+            "handoff_id": card["handoff_id"],
+            "tell_the_shopper": "A member of the support team will reply in this chat. "
+            "Do not promise a time unless you know it.",
+        }, False
     card = handoff.create(
         ctx.db,
         ctx.conversation_id,

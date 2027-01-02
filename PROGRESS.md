@@ -1,6 +1,6 @@
 # Progress
 
-Current phase: **Phase 9: Multi-provider, cost and latency** (next). Phases 0 to 8 complete.
+Current phase: **Phase 10: Channels: web widget and WhatsApp** (next). Phases 0 to 9 complete.
 
 ## Phase 0
 
@@ -197,4 +197,25 @@ Key learnings:
 - Haiku 5.5 held 38/40 on the smoke set at 1/23 of the cost: the starting point for Phase 9.
 
 Stretch (not done yet): A/B two prompts on live traffic.
+
+## Phase 9
+
+Status: **complete**. All 3 exit criteria pass. Notes: [docs/notes/phase-9.md](docs/notes/phase-9.md)
+
+- [x] Evals pass on at least two providers: same 152 cases on Claude Opus 5.5 (97%, 98.7% after fixes), Claude Haiku 5.5 (93%), GPT-5.4 mini (86%), Gemini 3.5 Flash (88%) through one `LLMClient` interface
+- [x] Routing cuts cost per resolved ticket by ≥40% with <2 points lost: router 149/152 (98.0%) at ₹2.05 per pass vs Opus alone 150/152 (98.7%) at ₹3.65: **44% cheaper, 0.7 points** (both cold-cache runs)
+- [x] Killing the primary provider keeps chats working: Claude pointed at a dead port, a whole chat ran on GPT-5.4 mini; breaker opened after 3 failures; end-to-end offline test
+
+Also: prompt caching on Claude through the gateway (−56% on order-status chats, −85% on returns, same pass rate); per-turn model and reason in the console; a handoff bug found by the router runs (leaked tool markup) fixed with an automatic fallback handoff. `evals/baseline.json` is now the router run. 208 offline tests.
+
+Key learnings:
+
+- Keep one message format and convert at the edges; one OpenAI-format adapter covers GPT, Gemini and Sarvam through the gateway.
+- Price per token is not price per chat: Gemini Flash cost nearly as much as Opus per case.
+- Route with cheap rules, lean towards the strong model, and make it sticky.
+- A cheaper model shows new failure modes (malformed tool calls): tools must give precise errors and a safe fallback.
+- Warm caches between eval runs fake a big saving: compare costs on cold runs only.
+- Fail over only before the shopper sees words, and only on "provider down" errors.
+
+Stretch (not done yet): Sarvam 105B for Hindi-heavy sellers (streams tool calls; no full eval run yet).
 

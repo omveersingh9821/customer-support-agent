@@ -31,7 +31,7 @@ from collections.abc import Iterator
 import anthropic
 from pymongo.database import Database
 
-from agent import guards, handoff, llm, loop, memory, telemetry, tools
+from agent import guards, handoff, llm, loop, memory, providers, router, telemetry, tools
 from agent.prompts import render_system_prompt
 from store import chats
 
@@ -92,8 +92,9 @@ def context_budget() -> int:
 
 
 def open_stream(**params):
-    """The one line that talks to the API. Tests replace this with a fake."""
-    return llm.get_client().beta.messages.stream(**params)
+    """The one line that talks to a model. Phase 9: through the provider layer (routing to
+    the chosen model, prompt caching, failover to a second provider). Tests replace this."""
+    return providers.open_stream(**params)
 
 
 def start_or_load(db: Database, conversation_id: str | None, seller_id: str) -> tuple[dict, bool]:
@@ -230,14 +231,6 @@ def stream_reply(
         return
 
     history = memory.model_rows(db, conversation)  # only the current epoch
-    model = conversation["model"]
-    params = {
-        "model": model,
-        "max_tokens": MAX_TOKENS,
-        "system": conversation["system_prompt"],
-        "output_config": {"effort": conversation["effort"]},
-        **llm.fallback_params(model),
-    }
     ctx = tools.ToolContext.for_conversation(db, conversation)
     news, update_ids, thread_ids = pending_news(db, conversation_id)
 
@@ -247,6 +240,21 @@ def stream_reply(
     if verdict.block_reply:
         yield from _blocked_turn(db, conversation, message, verdict)
         return
+
+    # ---- ROUTER (Phase 9): the cheapest model that handles this kind of turn well
+    model, route_reason = router.choose(db, conversation, message, verdict.labels)
+    yield {"type": "route", "model": model, "reason": route_reason}
+    params = {
+        "model": model,
+        "max_tokens": MAX_TOKENS,
+        "system": conversation["system_prompt"],
+        "output_config": {
+            "effort": router.small_effort(conversation["effort"])
+            if model == router.small_model() and router.enabled()
+            else conversation["effort"]
+        },
+        **llm.fallback_params(model),
+    }
     note = "\n\n".join(n for n in (news, verdict.note) if n) or None
     if verdict.labels:
         yield {
@@ -417,6 +425,7 @@ def stream_reply(
         "latency_s": result["latency_s"],
         "first_token_s": result["first_token_s"],
         "request_id": last["request_id"],
+        "route": route_reason,  # Phase 9: why this model was chosen
     }
     rows.append(final_row)
     chats.save_turn(
@@ -468,6 +477,7 @@ def stream_reply(
         "handoff": card and card["handoff_id"],
         "store_update": bool(news),
         "guard": {"input": verdict.labels, "output_rewrite": bool(guard_note)},
+        "route": {"model": model, "reason": route_reason},
         "turn": turn,
         "user_tokens": user_tokens,
         "trace": guards.mask_obj(result["trace"]),

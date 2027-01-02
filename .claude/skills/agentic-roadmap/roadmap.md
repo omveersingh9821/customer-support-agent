@@ -358,6 +358,8 @@ Note (built): LangGraph 1.3 with `langgraph-checkpoint-mongodb` 0.5 (`MongoDBSav
 
 **Stretch:** add an Indian-language model (for example Sarvam) for Hindi and regional-language replies and compare quality.
 
+> **Build note (Phase 9):** the agent loop talks to `agent/providers.open_stream` (the LLMClient): `claude-*` models go to Anthropic with top-level `cache_control`; `openai:<gateway model>` go through one OpenAI-format adapter (the LiteLLM gateway serves GPT, Gemini and Sarvam that way). Stored chats stay in Anthropic format; Gemini tool IDs are hashed to a safe stable ID. `agent/router.py` routes with rules (sticky strong route; Haiku at medium effort). Failover (`FAILOVER_MODEL`) switches only on retryable errors and before any text streams; breaker 3 failures / 60 s. Compare eval costs only on cold-cache runs.
+
 ## Phase 10: Channels: web widget and WhatsApp (week 14)
 
 **Goal:** shoppers reach the same agent from an embeddable web widget and from the seller's WhatsApp number, with one conversation history per customer.
