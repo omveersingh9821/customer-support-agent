@@ -191,3 +191,33 @@ def save_trace(db: Database, conversation: dict, turn: int, end: str, trace: lis
 def get_traces(db: Database, conversation_id: str) -> list[dict]:
     cursor = db.traces.find({"conversation_id": conversation_id}, NO_ID)
     return list(cursor.sort("turn", ASCENDING))
+
+
+MAX_PHOTO_BYTES, MAX_PHOTOS = 2_000_000, 5
+
+
+def save_photo(
+    db: Database, conversation_id: str, name: str, content_type: str, data: bytes
+) -> int:
+    """A shopper's photo (damage proof), from the web widget or WhatsApp. Returns the count."""
+    from bson import Binary
+
+    if not (content_type or "").startswith("image/"):
+        raise ValueError("Only images can be attached.")
+    if len(data) > MAX_PHOTO_BYTES:
+        raise ValueError("Images must be under 2 MB.")
+    if db.chat_photos.count_documents({"conversation_id": conversation_id}) >= MAX_PHOTOS:
+        raise ValueError("At most 5 photos per chat.")
+    if get_conversation(db, conversation_id) is None:
+        raise LookupError(f"Conversation {conversation_id} not found")
+    db.chat_photos.insert_one(
+        {
+            "conversation_id": conversation_id,
+            "name": name,
+            "type": content_type,
+            "size": len(data),
+            "data": Binary(data),
+            "created_at": now(),
+        }
+    )
+    return db.chat_photos.count_documents({"conversation_id": conversation_id})

@@ -84,6 +84,13 @@ def build_documents() -> dict[str, list[dict]]:
             "name": "Desi Threads",
             "support_tone": "warm, polite, concise",  # used by the system prompt in Phase 1
             "languages": ["en", "hi"],
+            # Phase 10: the seller's WhatsApp Business number (fake IDs for local testing;
+            # a real seller gets these from WhatsApp Manager during onboarding)
+            "whatsapp": {
+                "phone_number_id": "PNID-DESI-THREADS",
+                "display_phone": "+91 98000 00000",
+                "approvers": ["919800000099"],  # who may approve returns from WhatsApp
+            },
         }
     ]
 

@@ -10,6 +10,7 @@ No Atlas yet?  STORE_BACKEND=memory uv run uvicorn app.main:app --reload
 import json
 import os
 from collections.abc import Iterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import urlparse
@@ -31,7 +32,23 @@ from store import chats, db
 from store.seed import TODAY, as_dt, seed
 
 load_dotenv()
-app = FastAPI(title="Seller Support Agent", version="0.2.0")
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Phase 10: the WhatsApp worker runs alongside the server (CHANNEL_WORKER=off to skip,
+    e.g. when it runs as its own process: python -m channels.worker)."""
+    stop = None
+    if os.getenv("CHANNEL_WORKER", "on") != "off":
+        from channels import worker
+
+        stop = worker.start_in_background(db.get_db())
+    yield
+    if stop:
+        stop.set()
+
+
+app = FastAPI(title="Seller Support Agent", version="0.3.0", lifespan=lifespan)
 
 
 install_log_masking()  # Phase 6: no raw phone numbers or addresses in logs
@@ -624,25 +641,17 @@ def chat_updates(conversation_id: str, database: StoreDB) -> dict:
 async def attach_photo(conversation_id: str, database: StoreDB, file: UploadFile) -> dict:
     """A shopper's photo (damage proof). Stored with the chat; the return rules count them."""
     data = await file.read()
-    if not (file.content_type or "").startswith("image/"):
-        raise HTTPException(status_code=400, detail="Only images can be attached.")
-    if len(data) > 2_000_000:
-        raise HTTPException(status_code=400, detail="Images must be under 2 MB.")
-    if database.chat_photos.count_documents({"conversation_id": conversation_id}) >= 5:
-        raise HTTPException(status_code=400, detail="At most 5 photos per chat.")
-    if chats.get_conversation(database, conversation_id) is None:
-        raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
-    from bson import Binary
-
-    database.chat_photos.insert_one(
-        {
-            "conversation_id": conversation_id,
-            "name": file.filename,
-            "type": file.content_type,
-            "size": len(data),
-            "data": Binary(data),
-            "created_at": chats.now(),
-        }
-    )
-    count = database.chat_photos.count_documents({"conversation_id": conversation_id})
+    try:
+        count = chats.save_photo(database, conversation_id, file.filename, file.content_type, data)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
     return {"ok": True, "photos": count}
+
+
+# Phase 10: channels (WhatsApp webhook, simulator, widget). Imported last: it uses store_db.
+from app import channels_api  # noqa: E402
+
+app.include_router(channels_api.router)
+app.mount("/widget", channels_api.widget_app)

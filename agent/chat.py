@@ -97,7 +97,9 @@ def open_stream(**params):
     return providers.open_stream(**params)
 
 
-def start_or_load(db: Database, conversation_id: str | None, seller_id: str) -> tuple[dict, bool]:
+def start_or_load(
+    db: Database, conversation_id: str | None, seller_id: str, channel: str = "web"
+) -> tuple[dict, bool]:
     if conversation_id:
         conversation = chats.get_conversation(db, conversation_id)
         if conversation is None:
@@ -114,6 +116,7 @@ def start_or_load(db: Database, conversation_id: str | None, seller_id: str) -> 
         system_prompt=render_system_prompt(seller),
         model=llm.configured_model(),
         effort=DEFAULT_EFFORT,
+        channel=channel,
     )
     return conversation, True
 

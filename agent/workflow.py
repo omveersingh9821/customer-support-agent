@@ -132,6 +132,10 @@ def decide(state: State, runtime: Runtime[Ctx]) -> dict:
         )
         return {"decision": {"approved": True, "by": f"rule:{rule}"}}
     set_status(db, action["action_id"], "pending_approval", ["new"])
+    # Phase 10: tell the seller on WhatsApp too (Approve / Reject buttons)
+    from channels import notify
+
+    notify.approval_needed(db, get_action(db, action["action_id"]))
     return {}
 
 

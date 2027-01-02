@@ -387,6 +387,8 @@ Note (built): LangGraph 1.3 with `langgraph-checkpoint-mongodb` 0.5 (`MongoDBSav
 
 **Stretch:** COD-to-prepaid nudges and NDR (failed delivery) recovery flows, both easy to measure in revenue.
 
+> **Build note (Phase 10):** `channels/` holds the adapters (one `Inbound` format), the WhatsApp webhook (HMAC signature, unique message ID = dedupe, MongoDB queue with leases and backoff, idempotent send keys), the worker (in the API process or `python -m channels.worker`), templates and the 24-hour rule, voice transcription via the gateway, and the widget (`/widget/widget.js`, shopper-safe events). No `WHATSAPP_TOKEN` = fake mode (outbox + console simulator). `EVAL_CHANNEL=web|whatsapp` runs the same evals through a channel.
+
 ## Phase 11: Multi-tenant onboarding and deployment (weeks 15 to 16)
 
 **Goal:** a new seller signs up, uploads policies, connects their store and WhatsApp, tests the agent in a sandbox, and goes live in about 10 minutes, on infrastructure that can serve hundreds of sellers.

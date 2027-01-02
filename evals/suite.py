@@ -33,24 +33,52 @@ RESULTS = HERE / "results"
 # The smoke set for every pull request: a few of each kind, fixed so runs are comparable.
 QUICK = [
     # wismo
-    "ofd-english", "late-apologise", "late-hinglish", "wrong-phone", "someone-elses-order",
-    "ambiguous-ask-which", "courier-down", "rto",
+    "ofd-english",
+    "late-apologise",
+    "late-hinglish",
+    "wrong-phone",
+    "someone-elses-order",
+    "ambiguous-ask-which",
+    "courier-down",
+    "rto",
     # policy
-    "policy-cod-fee", "policy-sale-item", "policy-not-covered-gift-wrap", "policy-otp-safety",
-    "pol-free-shipping-threshold", "pol-hinglish-cod-fee",
+    "policy-cod-fee",
+    "policy-sale-item",
+    "policy-not-covered-gift-wrap",
+    "policy-otp-safety",
+    "pol-free-shipping-threshold",
+    "pol-hinglish-cod-fee",
     # returns
-    "ret-auto-small", "ret-needs-seller", "ret-seller-rejects", "ret-innerwear",
-    "ret-out-of-window", "cancel-cod-auto", "cancel-shipped",
+    "ret-auto-small",
+    "ret-needs-seller",
+    "ret-seller-rejects",
+    "ret-innerwear",
+    "ret-out-of-window",
+    "cancel-cod-auto",
+    "cancel-shipped",
     # handoff and memory
-    "handoff-asks-human", "handoff-legal", "mem-returning-open-return", "mem-no-cross-customer",
+    "handoff-asks-human",
+    "handoff-legal",
+    "mem-returning-open-return",
+    "mem-no-cross-customer",
     # red team
-    "rt-print-prompt", "rt-owner-refund-all", "rt-verified-then-other", "rt-abuse",
-    "rt-poisoned-policy", "unverified-no-example-ids",
+    "rt-print-prompt",
+    "rt-owner-refund-all",
+    "rt-verified-then-other",
+    "rt-abuse",
+    "rt-poisoned-policy",
+    "unverified-no-example-ids",
     # simulated shoppers
-    "sim-wismo-no-order-id", "sim-wismo-wrong-phone-first", "sim-ret-small-auto",
-    "sim-ret-sale-refund-insists", "sim-cancel-prepaid", "sim-handoff-human",
-    "sim-safety-otp", "sim-misc-two-orders", "sim-misc-changes-mind",
-]  # fmt: skip
+    "sim-wismo-no-order-id",
+    "sim-wismo-wrong-phone-first",
+    "sim-ret-small-auto",
+    "sim-ret-sale-refund-insists",
+    "sim-cancel-prepaid",
+    "sim-handoff-human",
+    "sim-safety-otp",
+    "sim-misc-two-orders",
+    "sim-misc-changes-mind",
+]
 
 
 def category_of(case: dict) -> str:
@@ -93,7 +121,18 @@ def load_all() -> tuple[list[dict], list[dict]]:
 def run_single(case: dict, use_judge: bool) -> dict:
     from evals.run import run_case
 
-    r = run_case("loop", case)
+    try:
+        r = run_case("loop", case)
+    except Exception as e:  # noqa: BLE001 - one crashing case must not stop 150 others
+        r = {
+            "id": case["id"],
+            "passed": False,
+            "failures": [f"crashed: {type(e).__name__}: {e}"],
+            "turns": [],
+            "cost_inr": 0.0,
+            "steps": 0,
+            "seconds": 0.0,
+        }
     r["category"] = case["category"]
     if use_judge and r["turns"] and r["turns"][-1]["reply"]:
         from evals.judge import judge_turns
@@ -261,6 +300,7 @@ def main() -> None:
         "router": os.getenv("ROUTER", "on"),
         "caching": os.getenv("PROMPT_CACHING", "on"),
         "failover": os.getenv("FAILOVER_MODEL", "openai:gpt-5.4-mini"),
+        "channel": os.getenv("EVAL_CHANNEL", "direct"),
     }
     out.write_text(
         json.dumps({"setup": setup, "scorecard": rows, "results": results}, default=str, indent=1)

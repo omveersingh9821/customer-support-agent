@@ -95,6 +95,11 @@ jobs:
       - name: Full eval suite with the judge
         if: steps.keys.outputs.run == 'yes'
         run: uv run python -m evals.suite --judge --gate --tolerance 5 --workers 8
+      - name: Smoke set through the WhatsApp channel (webhook, queue, worker, formatting)
+        if: steps.keys.outputs.run == 'yes'
+        env:
+          EVAL_CHANNEL: whatsapp
+        run: uv run python -m evals.suite --quick --gate --tolerance 5 --workers 8
       - if: always() && steps.keys.outputs.run == 'yes'
         uses: actions/upload-artifact@v4
         with:

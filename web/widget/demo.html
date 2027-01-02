@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Desi Threads (demo store)</title>
+  <style>
+    body { margin: 0; font-family: Georgia, serif; background: #fbf7f2; color: #2b2118; }
+    header { padding: 22px 32px; border-bottom: 1px solid #e8dccd; display: flex; justify-content: space-between; }
+    header b { font-size: 24px; letter-spacing: .5px; }
+    .note { background: #fff3cd; padding: 10px 32px; font: 14px system-ui, sans-serif; }
+    main { padding: 32px; display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 24px; }
+    .card { background: #fff; border: 1px solid #eee2d4; border-radius: 10px; padding: 16px; }
+    .swatch { height: 150px; border-radius: 6px; margin-bottom: 12px; }
+    .price { font: 600 15px system-ui, sans-serif; }
+  </style>
+</head>
+<body>
+  <header><b>Desi Threads</b><span>Kurtas · Sarees · Dupattas</span></header>
+  <div class="note">This is a <b>demo shop page</b> for testing the support widget. The 💬 button
+    (bottom right) is added by one script tag. Try: "Where is my order? ORD-1012, phone 98001 10137".</div>
+  <main>
+    <div class="card"><div class="swatch" style="background:#c9a27e"></div>Men's Linen Kurta<div class="price">₹1,499</div></div>
+    <div class="card"><div class="swatch" style="background:#7b2d3b"></div>Banarasi Silk Saree<div class="price">₹4,299</div></div>
+    <div class="card"><div class="swatch" style="background:#3f6e73"></div>Cotton Dupatta<div class="price">₹599</div></div>
+    <div class="card"><div class="swatch" style="background:#d8b24a"></div>Festive Anarkali<div class="price">₹2,899</div></div>
+  </main>
+  <!-- The whole integration: one tag. -->
+  <script src="/widget/widget.js" data-seller="desi-threads" data-title="Desi Threads help" data-color="#8a3b12" defer></script>
+</body>
+</html>

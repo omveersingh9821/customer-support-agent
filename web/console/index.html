@@ -156,12 +156,25 @@
   details pre { white-space: pre-wrap; font-family: var(--mono); font-size: 11.5px; background: var(--bg);
                 padding: 10px; border-radius: 8px; max-height: 260px; overflow: auto; }
   code { font-family: var(--mono); font-size: 12.5px; background: var(--bg); padding: 1px 5px; border-radius: 4px; }
+  .wa-phones { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .wa-phone { border: 1px solid #d8d8d8; border-radius: 14px; overflow: hidden; background: #efeae2; display: flex; flex-direction: column; }
+  .wa-head { background: #075e54; color: #fff; padding: 8px 12px; font-weight: 600; display: flex; justify-content: space-between; gap: 8px; align-items: center; }
+  .wa-head input { border: 0; border-radius: 6px; padding: 3px 6px; }
+  .wa-log { height: 420px; overflow-y: auto; padding: 10px; }
+  .wa-msg { max-width: 85%; padding: 6px 9px; border-radius: 8px; margin: 5px 0; font-size: 13px; white-space: pre-wrap; box-shadow: 0 1px 1px rgba(0,0,0,.08); }
+  .wa-in { background: #d9fdd3; margin-left: auto; }
+  .wa-out { background: #fff; }
+  .wa-meta { font-size: 10px; color: #777; margin-top: 2px; }
+  .wa-btns { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
+  .wa-btns button { background: #fff; border: 1px solid #25d366; color: #075e54; border-radius: 14px; padding: 3px 10px; cursor: pointer; font-size: 12px; }
+  .wa-row { display: flex; gap: 6px; padding: 8px; background: #f7f7f7; align-items: center; flex-wrap: wrap; }
+  .wa-row input:not([type]) { flex: 1; padding: 7px 10px; border: 1px solid #ccc; border-radius: 16px; }
 </style>
 </head>
 <body>
 <header>
   <h1>Support Agent Console <span>· Desi Threads</span></h1>
-  <span class="phase">Phase 9</span>
+  <span class="phase">Phase 10</span>
   <div class="status">
     <span class="pill" id="pill-store"><span class="dot"></span><span>Store: checking…</span></span>
     <span class="pill" id="pill-llm"><span class="dot"></span><span>LLM: checking…</span></span>
@@ -176,6 +189,7 @@
   <button data-tab="ask">Ask Claude</button>
   <button data-tab="tools">Store tools</button>
   <button data-tab="dash">Dashboard</button>
+  <button data-tab="wa">WhatsApp</button>
 </nav>
 
 <main>
@@ -384,6 +398,38 @@
     </div>
   </section>
 
+  <section class="tab" id="tab-wa">
+    <div class="card">
+      <h2>WhatsApp simulator <span class="hint" id="wa-mode"></span></h2>
+      <p class="hint">Each phone sends a real, signed webhook in Meta's format to <code>/webhooks/whatsapp</code>. The worker answers
+        within a second. Replies are recorded in the outbox instead of being sent (fake mode: no <code>WHATSAPP_TOKEN</code>).
+        The web widget is at <a href="/widget/demo" target="_blank">/widget/demo</a>.</p>
+      <div class="wa-phones">
+        <div class="wa-phone">
+          <div class="wa-head">Shopper <input id="wa-shopper" value="+91 98001 10137" size="16" aria-label="Shopper number"></div>
+          <div class="wa-log" id="wa-log-shopper"></div>
+          <div class="wa-row">
+            <input id="wa-text" placeholder="Type a message…" aria-label="Message">
+            <button class="btn" id="wa-send">Send</button>
+          </div>
+          <div class="wa-row">
+            <label class="hint"><input type="checkbox" id="wa-dup"> deliver the webhook 3 times (Meta retry)</label>
+            <button class="btn small" id="wa-rec">🎤 Record voice note</button>
+            <label class="btn small">📷 Photo<input type="file" id="wa-photo" accept="image/*" hidden></label>
+          </div>
+        </div>
+        <div class="wa-phone">
+          <div class="wa-head">Seller (approver) <input id="wa-seller" value="+91 98000 00099" size="16" aria-label="Seller number"></div>
+          <div class="wa-log" id="wa-log-seller"></div>
+          <div class="wa-row">
+            <button class="btn small" id="wa-ofd">Send "out for delivery" templates</button>
+            <button class="btn small" id="wa-cod">Send COD confirmations</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
   <section class="tab" id="tab-tools">
     <div class="grid2">
       <div class="card">
@@ -457,6 +503,7 @@ document.querySelectorAll("nav button").forEach((b) => b.addEventListener("click
   if (b.dataset.tab === "tools") loadTools();
   if (b.dataset.tab === "inbox") loadInbox();
   if (b.dataset.tab === "dash") loadDash();
+  if (b.dataset.tab === "wa") loadWa();
 }));
 
 // ---------------------------------------------------------------- status
@@ -1294,6 +1341,89 @@ async function triage(f, action) {
   } catch (e) { showError(e.message); }
 }
 $("#dash-days").addEventListener("change", loadDash);
+
+// ---------------------------------------------------------------- WhatsApp simulator (Phase 10)
+const waDigits = (p) => p.replace(/\D/g, "");
+let waTimer = null;
+
+async function waSend(phone, body) {
+  try {
+    const r = await api("/api/whatsapp/simulate", { method: "POST", body: JSON.stringify({ phone, ...body }) });
+    const d = r.deliveries.map((x) => x.queued ? "queued" : "duplicate ignored").join(", ");
+    showToastLine(`Webhook: ${d}`);
+    await api("/api/whatsapp/process", { method: "POST" });
+  } catch (e) { showError(e.message); }
+  loadWa();
+}
+
+function showToastLine(text) { $("#wa-mode").textContent = text; }
+
+function waRender(el, phone, data) {
+  const mine = waDigits(phone);
+  const rows = [
+    ...data.inbound.filter((m) => m.user_key === mine)
+      .map((m) => ({ t: m.received_at, dir: "in", text: m.kind === "audio" ? `🎤 ${m.transcript || "(voice note)"}` : m.kind === "image" ? `📷 ${m.text || "photo"}` : m.kind === "button" ? `▶ ${m.text}` : m.text, meta: m.status })),
+    ...data.outbox.filter((m) => m.to === mine).map((m) => ({ t: m.created_at, dir: "out", rec: m })),
+  ].sort((a, b) => String(a.t).localeCompare(String(b.t)));
+  el.replaceChildren(...rows.map((r) => {
+    if (r.dir === "in") return h("div", { class: "wa-msg wa-in" }, r.text, h("div", { class: "wa-meta" }, r.meta));
+    const body = r.rec.body, btns = [];
+    if (body.type === "interactive") for (const b of body.interactive.action.buttons)
+      btns.push(h("button", { onclick: () => waSend(phone, { button_id: b.reply.id, button_title: b.reply.title }) }, b.reply.title));
+    if (body.type === "template") for (const c of body.template.components.filter((c) => c.type === "button"))
+      btns.push(h("button", { onclick: () => waSend(phone, { button_id: c.parameters[0].payload, button_title: c.parameters[0].payload.split(":")[0].replace("cod_", "") }) }, c.parameters[0].payload.startsWith("cod_confirm") ? "Confirm order" : "Cancel order"));
+    const text = r.rec.shown.replace(/\n\[[^\]]*\]$/, "");
+    return h("div", { class: "wa-msg wa-out" }, text, btns.length ? h("div", { class: "wa-btns" }, btns) : null,
+      h("div", { class: "wa-meta" }, `${body.type} · ${r.rec.status}`));
+  }));
+  el.scrollTop = el.scrollHeight;
+}
+
+async function loadWa() {
+  try {
+    const data = await api("/api/whatsapp/outbox");
+    if (!$("#wa-mode").textContent) $("#wa-mode").textContent = data.fake_mode ? "(fake mode)" : "(LIVE: real WhatsApp)";
+    waRender($("#wa-log-shopper"), $("#wa-shopper").value, data);
+    waRender($("#wa-log-seller"), $("#wa-seller").value, data);
+  } catch (e) { showError(e.message); }
+  clearTimeout(waTimer);
+  if ($("#tab-wa").classList.contains("active")) waTimer = setTimeout(loadWa, 3000);
+}
+
+$("#wa-send").addEventListener("click", () => {
+  const text = $("#wa-text").value.trim();
+  if (!text) return;
+  $("#wa-text").value = "";
+  waSend($("#wa-shopper").value, { text, repeat: $("#wa-dup").checked ? 3 : 1 });
+});
+$("#wa-text").addEventListener("keydown", (e) => { if (e.key === "Enter") $("#wa-send").click(); });
+$("#wa-photo").addEventListener("change", (e) => {
+  const f = e.target.files[0]; if (!f) return;
+  const rd = new FileReader();
+  rd.onload = () => waSend($("#wa-shopper").value, { image_b64: rd.result.split(",")[1], image_type: f.type, text: $("#wa-text").value.trim() || null });
+  rd.readAsDataURL(f); e.target.value = "";
+});
+let waRecorder = null;
+$("#wa-rec").addEventListener("click", async () => {
+  if (waRecorder) { waRecorder.stop(); return; }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const chunks = [];
+    waRecorder = new MediaRecorder(stream);
+    waRecorder.ondataavailable = (e) => chunks.push(e.data);
+    waRecorder.onstop = () => {
+      stream.getTracks().forEach((t) => t.stop());
+      const blob = new Blob(chunks, { type: waRecorder.mimeType });
+      waRecorder = null; $("#wa-rec").textContent = "🎤 Record voice note";
+      const rd = new FileReader();
+      rd.onload = () => waSend($("#wa-shopper").value, { audio_b64: rd.result.split(",")[1], audio_type: blob.type || "audio/webm" });
+      rd.readAsDataURL(blob);
+    };
+    waRecorder.start(); $("#wa-rec").textContent = "⏹ Stop and send";
+  } catch (e) { showError("Microphone: " + e.message); }
+});
+$("#wa-ofd").addEventListener("click", async () => { await api("/api/sellers/desi-threads/whatsapp/proactive?kind=ofd", { method: "POST" }); loadWa(); });
+$("#wa-cod").addEventListener("click", async () => { await api("/api/sellers/desi-threads/whatsapp/proactive?kind=cod", { method: "POST" }); loadWa(); });
 </script>
 </body>
 </html>

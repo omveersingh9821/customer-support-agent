@@ -1,6 +1,6 @@
 # Progress
 
-Current phase: **Phase 10: Channels: web widget and WhatsApp** (next). Phases 0 to 9 complete.
+Current phase: **Phase 11: Multi-tenant onboarding and deployment** (next). Phases 0 to 10 complete.
 
 ## Phase 0
 
@@ -218,4 +218,25 @@ Key learnings:
 - Fail over only before the shopper sees words, and only on "provider down" errors.
 
 Stretch (not done yet): Sarvam 105B for Hindi-heavy sellers (streams tool calls; no full eval run yet).
+
+## Phase 10
+
+Status: **complete**. All 3 exit criteria pass. Notes: [docs/notes/phase-10.md](docs/notes/phase-10.md)
+
+- [x] The same eval scenarios pass through both channels: web widget path 147/152 (97%), WhatsApp path 148/153 (97%), both passed the gate against the baseline (direct: 149/152)
+- [x] A duplicate webhook never produces a duplicate reply: unique message ID + idempotent send keys; live 3 deliveries → 1 reply; crash-and-retry test sends nothing twice
+- [x] A seller approves a return from WhatsApp: Approve/Reject buttons to approver numbers resume the Phase 5 workflow; the shopper is told at once (end-to-end test and every seller step in the WhatsApp eval run)
+
+Also: one-script-tag widget (shadow DOM, streaming, photos, shopper-safe events, allowed origins), voice notes transcribed through the gateway, photos saved as return proof, 24-hour window with template fallback, out-for-delivery and COD-confirmation templates, console WhatsApp simulator, nightly CI smoke set through WhatsApp. WhatsApp runs in fake mode until `WHATSAPP_TOKEN` is set. 228 offline tests.
+
+Key learnings:
+
+- Everything on the internet can arrive twice: de-duplicate inbound, key every send.
+- Acknowledge fast, work in a queue; leases and backoff make crashes and outages recoverable.
+- Anything sent to a browser is public: filter events on the server.
+- Text written for the model isn't text for the shopper; keep two versions.
+- Run the whole eval suite through each channel: it caught a crash no unit test had.
+- One odd reply isn't a bug until measured (Hinglish drift: 1 in 20+).
+
+Stretch (not done yet): COD-to-prepaid nudges, NDR recovery, WhatsApp number as a verification factor.
 

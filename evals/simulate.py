@@ -103,7 +103,8 @@ def run_scenario(scenario: dict) -> dict:
     """Play one scenario against the real agent on a fresh store. Returns a result row."""
     import time
 
-    from agent import chat, llm, mcp_host
+    from agent import llm, mcp_host
+    from channels import harness
     from evals.judge import judge_turns
     from evals.run import fresh_store, grade_state
 
@@ -111,6 +112,7 @@ def run_scenario(scenario: dict) -> dict:
     db = fresh_store()
     transcript, turns, sim_usd, judge_usd = [], [], 0.0, 0.0
     conversation_id, sim = None, {"goal_met": False, "done": False}
+    state = harness.start()  # Phase 10: the channel this scenario runs through
     failures: list[str] = []
     try:
         for _ in range(scenario.get("max_turns", 6)):
@@ -121,7 +123,7 @@ def run_scenario(scenario: dict) -> dict:
             if sim["done"] and transcript and not transcript[-1][1].rstrip().endswith("?"):
                 break
             transcript.append(("shopper", sim["message"]))
-            r = chat.run_turn(db, sim["message"], conversation_id)
+            r = harness.turn(db, sim["message"], conversation_id, state)
             conversation_id = r["conversation_id"]
             reply = r["reply"] or ""
             transcript.append(("bot", reply))

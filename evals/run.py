@@ -68,21 +68,17 @@ def use_fake_shopify() -> None:
 
 def run_step(db, conversation_id: str | None, step: dict) -> None:
     """A non-shopper step between turns (Phase 5): photos, a seller's click, a human agent."""
-    from agent import handoff, workflow
+    from agent import handoff
     from store import chats
 
     if "photos" in step:
         for i in range(step["photos"]):
             db.chat_photos.insert_one({"conversation_id": conversation_id, "name": f"p{i}.jpg"})
     elif "seller" in step:
-        action = db.pending_actions.find_one(
-            {"status": "pending_approval"}, sort=[("created_at", -1)]
-        )
-        if action is None:
-            raise AssertionError("no request was waiting for the seller")
-        workflow.decide_action(
-            db, action["action_id"], step["seller"] == "approve", by="seller", note=step.get("note")
-        )
+        # Phase 10: through the seller's WhatsApp buttons when EVAL_CHANNEL=whatsapp
+        from channels import harness
+
+        harness.seller_decides(db, step["seller"] == "approve", step.get("note"))
     elif "agent" in step:
         conversation = chats.get_conversation(db, conversation_id)
         chats.append_thread(db, conversation, "agent", step["agent"])
@@ -96,20 +92,21 @@ def run_step(db, conversation_id: str | None, step: dict) -> None:
 
 def run_loop_engine(db, turns: list) -> list[dict]:
     """The hand-written loop (agent/loop.py) through the normal chat code path."""
-    from agent import chat
+    from channels import harness
 
-    out, conversation_id = [], None
+    out, conversation_id, state = [], None, harness.start()
     for text in turns:
         if isinstance(text, dict):
             if text.get("new_chat"):  # Phase 7: the same shopper comes back later
                 conversation_id = None
+                harness.new_chat(db, state)
                 continue
             run_step(db, conversation_id, text)
             continue
         before = conversation_id and db.messages.find_one(
             {"conversation_id": conversation_id}, sort=[("seq", -1)]
         )
-        r = chat.run_turn(db, text, conversation_id)
+        r = harness.turn(db, text, conversation_id, state)  # Phase 10: EVAL_CHANNEL
         conversation_id = r["conversation_id"]
         # Phase 8: store updates the bot was shown this turn (evidence for the judge)
         notes = [
