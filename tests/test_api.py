@@ -94,3 +94,18 @@ def test_ask_shows_llm_errors_as_502(monkeypatch):
     monkeypatch.setattr(llm, "ask", boom)
     response = client.post("/api/ask", json={"question": "hi"})
     assert response.status_code == 502 and "Authentication" in response.json()["detail"]
+
+
+def test_connectors_show_discovered_tools_and_no_secrets(api_db):
+    r = client.get("/api/connectors").json()
+    assert r["platform"] == "fake" and r["error"] is None
+    names = {t["name"]: t for t in r["tools"]}
+    assert set(names) == {
+        "verify_customer",
+        "list_orders",
+        "get_order",
+        "get_tracking",
+        "search_policies",
+    }
+    assert names["get_order"]["model_sees"] == ["order_id"]  # customer_id hidden
+    assert names["get_order"]["policy"]["host_args"] == ["customer_id"]

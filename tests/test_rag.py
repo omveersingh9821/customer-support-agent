@@ -151,9 +151,10 @@ def test_search_policies_with_no_documents_says_so(mongo_db):
     assert result["error"] == "no_policies" and is_error
 
 
-def test_agent_offers_every_tool():
+def test_agent_offers_every_tool(mongo_db):
     # Regression: an edit once failed silently and the model never saw search_policies.
-    assert [t["name"] for t in tools.definitions()] == [
+    ctx = tools.ToolContext(db=mongo_db, seller_id="desi-threads")
+    assert [t["name"] for t in tools.definitions(ctx)] == [
         "verify_customer",
         "list_orders",
         "get_order",

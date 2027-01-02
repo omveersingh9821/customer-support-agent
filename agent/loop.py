@@ -61,7 +61,7 @@ def run_loop(
         t0 = time.perf_counter()
         with open_stream(
             **params,
-            tools=tools.definitions(),
+            tools=tools.definitions(ctx),
             messages=messages + added,
             timeout=max(remaining, 5.0),
         ) as stream:

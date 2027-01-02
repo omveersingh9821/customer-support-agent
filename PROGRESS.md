@@ -1,6 +1,6 @@
 # Progress
 
-Current phase: **Phase 4: MCP store connectors** (next). Phases 0 to 3 complete.
+Current phase: **Phase 5: Human approval and handoff** (next). Phases 0 to 4 complete.
 
 ## Phase 0
 
@@ -88,4 +88,27 @@ Key learnings:
 - Exact-phrase grading rejected 3 correct answers: an LLM judge is needed (Phase 8).
 
 Stretch (not done): contextual retrieval (document summary prepended to each chunk) and measure the recall change.
+
+## Phase 4
+
+Status: **complete**. All 3 exit criteria pass. Notes: [docs/notes/phase-4.md](docs/notes/phase-4.md) (detail: [docs/notes/detailed/phase-4-detailed.md](docs/notes/detailed/phase-4-detailed.md))
+
+- [x] All Phase 2 evals still pass with tools served over MCP: **35/35** (₹3.22 per case, unchanged)
+- [x] Switching a seller from fake store to real store is a config change: identical tool answers in a parity test; **20/20** order evals through the Shopify connector (fake Shopify API)
+- [x] A test proves seller A's token cannot read seller B's orders: streamable HTTP + bearer tokens (`tests/test_mcp_http.py`)
+
+Stack: MCP Python SDK 2.4.1 (`MCPServer`, `Client`); store server (fake MongoDB or Shopify Admin GraphQL 2026-10) and courier server (retry, backoff, cache); transports: in process, stdio, streamable HTTP. 100 offline tests.
+
+Key learnings:
+
+- MCP splits "what the agent can do" from "how each platform does it"; tools are discovered at runtime.
+- Identity belongs to the host: tool metadata marks `customer_id` as host-filled, so the model never sees or sets it; AWBs must come from the shopper's own results.
+- Tenant isolation comes from the connection (token → seller), never from request arguments; store only token hashes.
+- Normalise each platform into one internal shape; prove it with a parity test.
+- Third-party APIs fail: retry with backoff and jitter, cache, degrade to the last known status.
+- Check library versions first: the MCP SDK had moved to v2 (`FastMCP` → `MCPServer`); LangChain's MCPAdapter would have exposed `customer_id`.
+
+Open: a real Shopify dev store run; a real courier aggregator; Atlas blocked this machine's IP on 2027-01-02 (integration tests not re-run).
+
+Stretch (not done): seller policies as MCP resources; publish one server.
 

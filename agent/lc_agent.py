@@ -9,21 +9,24 @@ Compare with agent/loop.py. What create_agent does for us at each step:
   Middleware wraps the steps: ModelCallLimitMiddleware is our "max 8 steps".
   The checkpointer keeps each thread's messages between turns (our MongoDB history).
 
-The tools are the SAME functions as the hand-written loop (agent/tools.py). The
-verified customer lives in ToolRuntime.context, which the model cannot see or set,
-exactly like ToolContext in our loop.
+The tools are the SAME as the hand-written loop's: since Phase 4 they are discovered
+from the seller's MCP servers and every call goes through agent/tools.execute, so the
+host policy (verification, hidden customer_id, AWB provenance) applies to both agents.
+
+Why not LangChain's own `langchain.mcp.MCPAdapter`? It turns each server tool into a
+LangChain tool with the server's RAW schema, customer_id included, so the model could
+choose whose orders to read. The host policy has to sit between the model and MCP.
 """
 
 import json
 import os
 import uuid
-from dataclasses import dataclass
 from types import SimpleNamespace
 
 from langchain.agents import create_agent
 from langchain.agents.middleware import ModelCallLimitMiddleware
-from langchain.tools import ToolRuntime, tool
 from langchain_anthropic import ChatAnthropic
+from langchain_core.tools import StructuredTool
 from langgraph.checkpoint.memory import InMemorySaver
 
 from agent import llm, tools
@@ -33,59 +36,29 @@ from agent.prompts import render_system_prompt
 MAX_MODEL_CALLS = 8
 
 
-@dataclass
-class Context:
-    ctx: tools.ToolContext  # per-chat state built by our code, invisible to the model
+def langchain_tools(ctx: tools.ToolContext) -> list[StructuredTool]:
+    """One LangChain tool per discovered tool. The ToolContext is captured here, in our
+    code: the model only ever sees name, description and the (host-filtered) schema."""
+
+    def make(definition: dict) -> StructuredTool:
+        name = definition["name"]
+
+        def run(**kwargs) -> str:
+            args = {k: v for k, v in kwargs.items() if v is not None}
+            output, _ = tools.execute(ctx, name, args)
+            return json.dumps(output, ensure_ascii=False, default=str)
+
+        return StructuredTool.from_function(
+            func=run,
+            name=name,
+            description=definition["description"],
+            args_schema=definition["input_schema"],
+        )
+
+    return [make(d) for d in tools.definitions(ctx)]
 
 
-def _run(runtime: ToolRuntime, name: str, args: dict) -> str:
-    output, _ = tools.execute(runtime.context.ctx, name, args)
-    return json.dumps(output, ensure_ascii=False, default=str)
-
-
-# Same names and descriptions as agent/tools.py, so both agents see identical tools.
-@tool("verify_customer", description=tools.BY_NAME["verify_customer"].description)
-def verify_customer(
-    phone: str,
-    runtime: ToolRuntime[Context],
-    order_id: str | None = None,
-    email: str | None = None,
-) -> str:
-    return _run(
-        runtime,
-        "verify_customer",
-        {
-            k: v
-            for k, v in {"phone": phone, "order_id": order_id, "email": email}.items()
-            if v is not None
-        },
-    )
-
-
-@tool("list_orders", description=tools.BY_NAME["list_orders"].description)
-def list_orders(runtime: ToolRuntime[Context]) -> str:
-    return _run(runtime, "list_orders", {})
-
-
-@tool("get_order", description=tools.BY_NAME["get_order"].description)
-def get_order(order_id: str, runtime: ToolRuntime[Context]) -> str:
-    return _run(runtime, "get_order", {"order_id": order_id})
-
-
-@tool("get_tracking", description=tools.BY_NAME["get_tracking"].description)
-def get_tracking(awb: str, runtime: ToolRuntime[Context]) -> str:
-    return _run(runtime, "get_tracking", {"awb": awb})
-
-
-@tool("search_policies", description=tools.BY_NAME["search_policies"].description)
-def search_policies(query: str, runtime: ToolRuntime[Context]) -> str:
-    return _run(runtime, "search_policies", {"query": query})
-
-
-LC_TOOLS = [verify_customer, list_orders, get_order, get_tracking, search_policies]
-
-
-def build_agent(system_prompt: str):
+def build_agent(system_prompt: str, ctx: tools.ToolContext):
     model = ChatAnthropic(
         model=llm.configured_model(),
         max_tokens=16000,
@@ -94,10 +67,9 @@ def build_agent(system_prompt: str):
     )
     return create_agent(
         model,
-        tools=LC_TOOLS,
+        tools=langchain_tools(ctx),
         system_prompt=system_prompt,
         middleware=[ModelCallLimitMiddleware(run_limit=MAX_MODEL_CALLS, exit_behavior="end")],
-        context_schema=Context,
         checkpointer=InMemorySaver(),
     )
 
@@ -121,14 +93,11 @@ def _cost_inr(message) -> float:
 def run_chat(db, turns: list[str], seller_id: str = "desi-threads") -> list[dict]:
     """Run a multi-turn chat; same result shape as the eval runner's loop engine."""
     seller = db.sellers.find_one({"seller_id": seller_id}, {"_id": 0})
-    agent = build_agent(render_system_prompt(seller))
-    context = Context(ctx=tools.ToolContext(db=db, seller_id=seller_id))
+    agent = build_agent(render_system_prompt(seller), tools.ToolContext(db=db, seller_id=seller_id))
     config = {"configurable": {"thread_id": uuid.uuid4().hex}}
     out, seen = [], 0
     for text in turns:
-        state = agent.invoke(
-            {"messages": [{"role": "user", "content": text}]}, config=config, context=context
-        )
+        state = agent.invoke({"messages": [{"role": "user", "content": text}]}, config=config)
         new = state["messages"][seen:]
         seen = len(state["messages"])
         ai = [m for m in new if m.type == "ai"]

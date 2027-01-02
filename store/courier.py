@@ -23,9 +23,26 @@ def outage_couriers() -> set[str]:
     return {c.strip().lower() for c in raw.split(",") if c.strip()}
 
 
-def track(db: Database, awb: str) -> dict | None:
+def _order_for(db: Database, awb: str, seller_id: str | None) -> dict | None:
+    query = {"shipment.awb": awb.strip().upper()}
+    if seller_id:
+        query["seller_id"] = seller_id  # an aggregator account belongs to one seller
+    return db.orders.find_one(query, {"_id": 0})
+
+
+def last_known(db: Database, awb: str, seller_id: str | None = None) -> dict | None:
+    """The aggregator's stored snapshot (what it knew at the last successful scan). Real
+    aggregators keep this even when the carrier's live API is down."""
+    order = _order_for(db, awb, seller_id)
+    if order is None:
+        return None
+    ship = order["shipment"]
+    return {k: ship[k] for k in ("courier", "status", "last_scan_city", "last_scan_at", "eta")}
+
+
+def track(db: Database, awb: str, seller_id: str | None = None) -> dict | None:
     """Full tracking for one AWB, or None if the AWB is unknown. May raise CourierUnavailable."""
-    order = db.orders.find_one({"shipment.awb": awb.strip().upper()}, {"_id": 0})
+    order = _order_for(db, awb, seller_id)
     if order is None:
         return None
     ship = order["shipment"]

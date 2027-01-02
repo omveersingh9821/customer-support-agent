@@ -151,6 +151,55 @@ def reseed(database: StoreDB) -> dict:
     return {"ok": True, "orders": database.orders.count_documents({})}
 
 
+# ---------------------------------------------------------------- connectors (Phase 4)
+
+
+@app.get("/api/connectors")
+def connectors(database: StoreDB, seller_id: str = chat.DEFAULT_SELLER) -> dict:
+    """The seller's MCP servers and the tools discovered from them. No secrets: token
+    settings are shown as the NAME of the environment variable only."""
+    from agent import mcp_host
+
+    seller = database.sellers.find_one({"seller_id": seller_id}, {"store": 1}) or {}
+    specs = mcp_host.specs_for(database, seller_id)
+    result = {
+        "seller_id": seller_id,
+        "platform": (seller.get("store") or {"platform": "fake"}).get("platform"),
+        "servers": [
+            {
+                "role": role,
+                "transport": spec.get("transport", "inproc"),
+                "url": spec.get("url"),
+                "token_env": spec.get("token_env"),
+            }
+            for role, spec in specs.items()
+        ],
+        "tools": [],
+        "error": None,
+    }
+    try:
+        catalog = mcp_host.for_seller(database, seller_id).tools
+        result["tools"] = [
+            {
+                "name": t.name,
+                "server": t.conn.role,
+                "policy": t.policy,
+                "model_sees": list(t.definition["input_schema"]["properties"]),
+            }
+            for t in catalog.values()
+        ] + [
+            {
+                "name": "search_policies",
+                "server": "local (RAG)",
+                "policy": {},
+                "model_sees": ["query"],
+            }
+        ]
+    except Exception as e:  # noqa: BLE001 - show the problem instead of failing the page
+        result["error"] = str(e)[:300]
+    return result
+
+
 # ---------------------------------------------------------------- policies (Phase 3)
 
 MAX_POLICY_BYTES = 5 * 1024 * 1024

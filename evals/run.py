@@ -30,11 +30,37 @@ CASES_PATH = Path(__file__).with_name("cases.yaml")
 RESULTS_DIR = Path(__file__).with_name("results")
 
 
+STORE = "fake"  # --store shopify runs the same cases through the Shopify connector
+
+
 def fresh_store():
     db = mongomock.MongoClient(tz_aware=True)["eval"]
     seed(db, validators=False)
     ingest_paths(db, "desi-threads", ["data/policies/desi-threads"])  # cached embeddings
+    if STORE == "shopify":
+        # Only the seller's config changes; the agent and its tools don't.
+        db.sellers.update_one(
+            {"seller_id": "desi-threads"},
+            {
+                "$set": {
+                    "store": {
+                        "platform": "shopify",
+                        "shop_domain": "desi-threads-dev.myshopify.com",
+                        "token_env": "EVAL_SHOPIFY_TOKEN",
+                    }
+                }
+            },
+        )
     return db
+
+
+def use_fake_shopify() -> None:
+    """Point the Shopify connector at connectors/fake_shopify.py (no real store needed)."""
+    from connectors import shopify
+    from connectors.fake_shopify import FAKE_TOKEN, FakeShopify
+
+    shopify.http_client = FakeShopify().client
+    os.environ["EVAL_SHOPIFY_TOKEN"] = FAKE_TOKEN
 
 
 # ---------------------------------------------------------------- engines
@@ -97,12 +123,17 @@ def grade(case: dict, turns: list[dict]) -> list[str]:
 
 
 def run_case(engine: str, case: dict) -> dict:
+    from agent import mcp_host
+
     started = time.perf_counter()
+    db = fresh_store()
     try:
-        turns = ENGINES[engine](fresh_store(), case["turns"])
+        turns = ENGINES[engine](db, case["turns"])
         failures = grade(case, turns)
     except Exception as e:  # an exception is a failed case, not a crashed run
         turns, failures = [], [f"crashed: {type(e).__name__}: {e}"]
+    finally:
+        mcp_host.release(db)  # close this case's MCP connections
     return {
         "id": case["id"],
         "passed": not failures,
@@ -122,7 +153,17 @@ def main() -> None:
     parser.add_argument("--prefix", help="only cases whose id starts with this, e.g. policy-")
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--show-trace", action="store_true")
+    parser.add_argument(
+        "--store",
+        choices=["fake", "shopify"],
+        default="fake",
+        help="store platform behind the MCP store server",
+    )
     args = parser.parse_args()
+    global STORE
+    STORE = args.store
+    if STORE == "shopify":
+        use_fake_shopify()
 
     cases = yaml.safe_load(CASES_PATH.read_text())
     if args.only:
@@ -168,13 +209,14 @@ def main() -> None:
                         print("        ", json.dumps(s, default=str)[:300])
     cost = sum(r["cost_inr"] for r in results)
     print(
-        f"\n{args.engine}: {passed}/{len(results)} passed, ₹{cost:.2f} total, "
+        f"\n{args.engine} ({args.store} store over MCP): {passed}/{len(results)} passed, "
+        f"₹{cost:.2f} total, "
         f"₹{cost / max(len(results), 1):.2f} per case"
     )
 
     RESULTS_DIR.mkdir(exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    path = RESULTS_DIR / f"{stamp}-{args.engine}.json"
+    path = RESULTS_DIR / f"{stamp}-{args.engine}-{args.store}.json"
     path.write_text(
         json.dumps(
             {

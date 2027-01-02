@@ -5,6 +5,16 @@ from app.main import app, store_db
 from store.seed import seed
 
 
+@pytest.fixture(autouse=True)
+def fast_mcp(monkeypatch):
+    """No real backoff waits in tests; close MCP connections after each test."""
+    monkeypatch.setenv("COURIER_RETRY_BASE_S", "0")
+    yield
+    from agent import mcp_host
+
+    mcp_host.release()
+
+
 @pytest.fixture
 def mongo_db():
     """A freshly seeded in-memory MongoDB (mongomock): fast, free, offline, never touches Atlas."""

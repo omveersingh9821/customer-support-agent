@@ -190,7 +190,7 @@ Shoppers reach one agent service through any channel; the agent loop calls model
 
 1. Wrap the fake store as `mcp-store` with the Python MCP SDK; expose the Phase 2 tools.
 2. Build `mcp-courier` for tracking (start mocked; then one real aggregator API).
-3. Make the agent an MCP client: connect per seller, list tools, route tool calls. LangChain's `MCPAdapter` (in `langchain.mcp`, v1.4 or later) turns server tools into LangChain tools; older tutorials use `langchain-mcp-adapters`, which it replaces.
+3. Make the agent an MCP client: connect per seller, list tools, route tool calls. LangChain's `MCPAdapter` (in `langchain.mcp`, v1.4 or later) turns server tools into LangChain tools; older tutorials use `langchain-mcp-adapters`, which it replaces. Note (checked in Phase 4): MCPAdapter needs the `fastmcp` package and passes raw server schemas to the model, so host-filled identity args need a wrapper. The MCP Python SDK is v2 (`mcp.server.mcpserver.MCPServer`, formerly FastMCP).
 4. Build one real connector, ideally Shopify (Admin API) or your company's store API, in a sandbox store.
 5. Test the servers with the MCP Inspector and from Claude Desktop or Claude Code.
 

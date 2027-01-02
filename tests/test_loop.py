@@ -160,10 +160,10 @@ def test_cut_off_tool_call_is_never_run(mongo_db, scripted):
 
 
 def test_tool_crash_becomes_an_error_result(mongo_db, scripted, monkeypatch):
-    def boom(ctx, **kw):
-        raise RuntimeError("db down")
+    def boom(ctx, name, args):
+        raise RuntimeError("bug in our own code")
 
-    monkeypatch.setattr(chat.tools.BY_NAME["list_orders"], "fn", boom)
+    monkeypatch.setattr(chat.tools, "execute", boom)
     fake = scripted(
         [
             ([tool_use("x", "list_orders")], "tool_use"),

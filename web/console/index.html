@@ -143,7 +143,7 @@
 <body>
 <header>
   <h1>Support Agent Console <span>· Desi Threads</span></h1>
-  <span class="phase">Phase 3</span>
+  <span class="phase">Phase 4</span>
   <div class="status">
     <span class="pill" id="pill-store"><span class="dot"></span><span>Store: checking…</span></span>
     <span class="pill" id="pill-llm"><span class="dot"></span><span>LLM: checking…</span></span>
@@ -316,6 +316,13 @@
         <h3>Reset data</h3>
         <p class="hint">Re-seed the store with the same 50 orders. Any changes in this database are wiped.</p>
         <button class="btn danger" id="reseed">Re-seed store</button>
+        <h3>Connectors (MCP)</h3>
+        <p class="hint" id="mcp-summary"></p>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Tool</th><th>Server</th><th>Model sees</th><th>Host policy</th></tr></thead>
+          <tbody id="mcp-tools"></tbody>
+        </table></div>
+        <p class="hint">Switch platform: <code>uv run python -m connectors.configure desi-threads --platform shopify ...</code> (see Phase 4 notes).</p>
         <h3>Connection</h3>
         <dl id="conn"></dl>
         <h3>More</h3>
@@ -835,6 +842,23 @@ $("#chat-input").addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendChat($("#chat-input").value); }
 });
 
+// ---------------------------------------------------------------- connectors (Phase 4)
+async function loadConnectors() {
+  try {
+    const r = await api("/api/connectors");
+    $("#mcp-summary").textContent = `Store platform: ${r.platform} · ` + r.servers.map((x) =>
+      `${x.role}: ${x.transport}${x.url ? " " + x.url : ""}${x.token_env ? " (token from " + x.token_env + ")" : ""}`).join(" · ")
+      + (r.error ? ` · ERROR: ${r.error}` : "");
+    const policy = (p) => [p.role === "verify" ? "records identity" : "",
+      p.requires_verification ? "needs verified shopper" : "",
+      (p.host_args || []).length ? `fills ${p.host_args.join(", ")}` : "",
+      p.known_args ? `${Object.keys(p.known_args).join(", ")} must come from a result` : ""].filter(Boolean).join("; ") || "-";
+    $("#mcp-tools").replaceChildren(...r.tools.map((t) => h("tr", {},
+      h("td", {}, t.name), h("td", {}, t.server), h("td", {}, t.model_sees.join(", ") || "(nothing)"),
+      h("td", {}, policy(t.policy)))));
+  } catch (e) { $("#mcp-summary").textContent = "Error: " + e.message; }
+}
+
 // ---------------------------------------------------------------- policies (Phase 3)
 const POL_PRESETS = ["Can I return a sale item?", "Is there a COD fee?", "How long to Guwahati?",
   "what does RTO mean", "address galat daal diya", "Do you ship to Dubai?"];
@@ -902,7 +926,7 @@ $("#pol-upload").addEventListener("click", uploadPolicy);
   renderEffort((s && s.llm.efforts) || ["low", "medium", "high", "xhigh", "max"]);
   renderRuns();
   renderChatPresets(); renderChatSide(0);
-  if (s && s.store.ok) { loadSummary(); loadOrders(); loadConversations(); loadPolicies(); }
+  if (s && s.store.ok) { loadSummary(); loadOrders(); loadConversations(); loadPolicies(); loadConnectors(); }
   else { $("#orders-body").replaceChildren(h("tr", {}, h("td", { colspan: 8, class: "empty" }, "Store unavailable: see the message above."))); }
 })();
 </script>
