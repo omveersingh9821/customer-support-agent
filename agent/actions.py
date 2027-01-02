@@ -196,7 +196,9 @@ def _submit(ctx, type_: str, facts: dict, details: dict, summary: str) -> dict:
     )
     view = _action_view(action)
     view["tell_the_shopper"] = {
-        "executed": "It's done: share the details above.",
+        # Eval bug (Phase 7): the bot sometimes dropped the pickup date. Name what to say.
+        "executed": "It's done. Tell the shopper: the request ID, the pickup date and "
+        "courier (for a return), and when and where the refund goes.",
         "pending_approval": "The request is submitted and waiting for the seller. Do NOT say "
         "it is approved. Say they'll get an update in this chat, usually within 24 hours.",
     }.get(action["status"], "Say a support agent will take over and reply here.")

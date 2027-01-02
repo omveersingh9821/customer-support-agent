@@ -140,6 +140,7 @@ def append_rows(db: Database, conversation: dict, rows: list[dict]) -> datetime:
     db.messages.insert_many(
         [
             {
+                "epoch": conversation.get("epoch", 0),  # Phase 7: which context it belongs to
                 **row,
                 "conversation_id": conversation_id,
                 "seller_id": conversation["seller_id"],

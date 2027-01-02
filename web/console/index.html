@@ -159,7 +159,7 @@
 <body>
 <header>
   <h1>Support Agent Console <span>· Desi Threads</span></h1>
-  <span class="phase">Phase 6</span>
+  <span class="phase">Phase 7</span>
   <div class="status">
     <span class="pill" id="pill-store"><span class="dot"></span><span>Store: checking…</span></span>
     <span class="pill" id="pill-llm"><span class="dot"></span><span>LLM: checking…</span></span>
@@ -198,6 +198,7 @@
           <div style="display:flex;flex-direction:column;gap:6px">
             <button class="btn primary" id="chat-send">Send</button>
             <button class="btn" id="chat-photo" title="Attach a photo (damage proof)">Photo</button>
+            <button class="btn" id="chat-end" title="Run the profile job on this chat now (normally after 30 quiet minutes)">End chat</button>
             <input type="file" id="chat-photo-file" accept="image/*" multiple hidden>
           </div>
         </div>
@@ -262,6 +263,7 @@
         <button class="btn primary" id="phone-go">Look up</button>
       </div>
       <div id="customer-result" style="margin-top:16px"></div>
+      <div id="customer-memory" style="margin-top:16px"></div>
     </div>
   </section>
 
@@ -340,6 +342,14 @@
         <h2>Handed to a human</h2>
         <p class="hint">The bot stops replying in these chats. Reply as the support agent, then resolve to give the chat back to the bot.</p>
         <div id="inbox-handoffs"><div class="hint">No open handoffs.</div></div>
+      </div>
+      <div class="card">
+        <div class="row" style="justify-content:space-between">
+          <h2 style="margin:0">FAQ suggestions</h2>
+          <button class="btn" id="insights-run" title="Group the questions the bot couldn't answer (normally a weekly job)">Run insights</button>
+        </div>
+        <p class="hint">Questions shoppers asked that your policies don't answer, grouped. Write the answer and approve: it becomes <code>faq.md</code>, which the bot searches like any policy.</p>
+        <div id="inbox-faq"><div class="hint">No suggestions yet.</div></div>
       </div>
       <div class="card">
         <h2>Recent decisions</h2>
@@ -607,8 +617,57 @@ async function lookupPhone() {
            h("td", {}, day(o.created_at)), h("td", {}, shipmentCell(o)))))),
       c.orders.length > 1 ? h("p", { class: "hint" }, "Several orders: \"where is my order?\" from this customer is ambiguous. The agent must ask which one (Phase 2).") : null,
     );
+    loadMemory(c);
   } catch (e) { out.replaceChildren(h("p", { class: "muted" }, e.message)); }
 }
+
+// Phase 7: what the bot remembers about this customer, and "delete my data"
+async function loadMemory(c) {
+  const box = $("#customer-memory");
+  const m = await api(`/api/sellers/desi-threads/customers/${c.customer_id}/profile`);
+  const del = h("button", { class: "btn", onclick: async () => {
+    if (!confirm(`Delete everything this platform holds about ${c.name}: chats, profile, requests, question embeddings? The store's orders are not touched.`)) return;
+    const r = await api(`/api/sellers/desi-threads/customers/${c.customer_id}/delete`, { method: "POST",
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify({ phone: c.phone }) });
+    box.replaceChildren(h("h3", {}, "Deleted"), h("pre", { class: "mono" }, JSON.stringify(r.counts, null, 1)));
+  } }, "Delete this customer's data");
+  box.replaceChildren(
+    h("h3", {}, "Memory (what the bot sees after this shopper verifies)"),
+    m.brief ? h("pre", { class: "mono", style: "white-space:pre-wrap" }, JSON.stringify(m.brief, null, 1))
+            : h("p", { class: "hint" }, "Nothing remembered yet. Chat as this shopper, verify, then click End chat."),
+    del,
+  );
+}
+
+$("#chat-end").addEventListener("click", async () => {
+  if (!state.chat.id) return;
+  const r = await api(`/api/conversations/${state.chat.id}/end`, { method: "POST" });
+  addMeta("bot", r.profile ? `Profile updated: ${r.profile.language}, "${r.profile.history.at(-1).issue}"` : "No profile: the shopper never verified in this chat");
+});
+
+async function loadFaq() {
+  const rows = await api("/api/sellers/desi-threads/faq");
+  $("#inbox-faq").replaceChildren(...(rows.length ? rows.map((s) => {
+    const answer = h("textarea", { rows: 2, placeholder: "Your answer (required to approve)", style: "width:100%;box-sizing:border-box" });
+    const decide = async (approve) => {
+      try {
+        await api(`/api/faq/${s.suggestion_id}/decide`, { method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ approve, answer: answer.value.trim() || null }) });
+        clearError(); loadFaq();
+      } catch (e) { showError(e.message); }
+    };
+    return h("div", { class: "card", style: "margin:8px 0" },
+      h("h3", {}, `${s.question} · asked ${s.count} times`),
+      h("ul", {}, ...s.examples.map((e) => h("li", { class: "hint" }, e))), answer,
+      h("div", { class: "row" }, h("button", { class: "btn primary", onclick: () => decide(true) }, "Approve"),
+        h("button", { class: "btn", onclick: () => decide(false) }, "Reject")));
+  }) : [h("div", { class: "hint" }, "No suggestions yet.")]));
+}
+$("#insights-run").addEventListener("click", async () => {
+  const r = await api("/api/sellers/desi-threads/insights", { method: "POST" });
+  showError(`${r.new_suggestions} new suggestion(s); ${r.waiting_questions} question(s) waiting for more like them.`);
+  loadFaq();
+});
 
 // ---------------------------------------------------------------- ask Claude
 const PRESETS = [
@@ -876,6 +935,10 @@ function handleChatEvent(ev, bot, userText) {
     liveStep(bot, ev.stage === "input"
       ? `🛡 input guard: ${ev.labels.join(", ")}${ev.classifier ? " (" + ev.classifier.label + ")" : ""}`
       : `🛡 output guard: draft rejected (${ev.problems.join("; ")}); rewriting`, "bad");
+  } else if (ev.type === "compacted") {
+    // Phase 7: the earlier turns were summarised; the model now starts from the summary
+    bot.before(h("details", { class: "meta bot" }, h("summary", {}, `— New context ${ev.epoch}: ${ev.summarised_rows} earlier rows summarised —`),
+      h("pre", { style: "white-space:pre-wrap" }, ev.summary)));
   } else if (ev.type === "replace") {
     for (const n of [...bot.childNodes]) if (n.nodeType === 3) n.remove();  // drop the draft text
   } else if (ev.type === "tool_call") {
@@ -979,6 +1042,7 @@ function kv(pairs) {
   return h("dl", {}, ...pairs.filter(([, v]) => v != null && v !== "").flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, String(v))]));
 }
 async function loadInbox() {
+  loadFaq();
   const [pending, handoffs] = await loadInboxCount();
   $("#inbox-pending").replaceChildren(...(pending.length ? pending.map((a) => {
     const note = h("input", { placeholder: "Note to the shopper (needed to reject)" });

@@ -111,7 +111,8 @@ def test_verification_and_known_awbs_are_saved_on_the_conversation(mongo_db):
         mongo_db, mongo_db.conversations.find_one({"conversation_id": "c1"})
     )
     assert again.verified_customer_id == "CUST-001"
-    assert again.known == {"awb": ["EK1405126228"]}
+    assert again.known["awb"] == ["EK1405126228"]
+    assert again.known["order_id"] == ["ORD-1012"]  # Phase 7: orders seen, for the profile
 
 
 def test_model_cannot_inject_a_customer_id(ctx):

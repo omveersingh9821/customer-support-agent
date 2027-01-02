@@ -166,6 +166,9 @@ PHASE5_COLLECTIONS = [
     "chat_photos",
     "workflow_checkpoints",
     "workflow_checkpoint_writes",
+    "customer_profiles",  # Phase 7
+    "policy_gaps",
+    "faq_suggestions",
 ]
 
 
@@ -461,6 +464,86 @@ def resolve_handoff(handoff_id: str, body: Resolve, database: StoreDB) -> dict:
     if card is None:
         raise HTTPException(status_code=404, detail=f"No open handoff {handoff_id}")
     return {"ok": True, "conversation_id": card["conversation_id"]}
+
+
+# ---------------------------------------------------------------- memory (Phase 7)
+
+
+@app.post("/api/conversations/{conversation_id}/end")
+def end_conversation(conversation_id: str, database: StoreDB) -> dict:
+    """What the background job does when a chat goes quiet, on demand: update the profile."""
+    from agent import memory
+
+    if not chats.get_conversation(database, conversation_id):
+        raise HTTPException(status_code=404, detail=f"No conversation {conversation_id}")
+    profile = memory.update_profile(database, conversation_id)
+    return {"ok": True, "profile": profile}
+
+
+@app.post("/api/jobs/profiles")
+def profile_job(database: StoreDB, idle_minutes: int = 30) -> dict:
+    from agent import memory
+
+    return {"profiled": memory.run_profile_job(database, idle_minutes)}
+
+
+@app.get("/api/sellers/{seller_id}/customers/{customer_id}/profile")
+def customer_profile(seller_id: str, customer_id: str, database: StoreDB) -> dict:
+    from agent import memory
+
+    profile = database.customer_profiles.find_one(
+        {"seller_id": seller_id, "customer_id": customer_id}, db.NO_ID
+    )
+    return {"profile": profile, "brief": memory.profile_brief(database, seller_id, customer_id)}
+
+
+class DeleteData(BaseModel):
+    phone: str | None = None  # also finds chats where the shopper never verified
+
+
+@app.post("/api/sellers/{seller_id}/customers/{customer_id}/delete")
+def delete_customer(seller_id: str, customer_id: str, body: DeleteData, database: StoreDB) -> dict:
+    """Delete my data: everything this platform holds about one shopper of one seller."""
+    from agent import memory
+
+    receipt = memory.delete_customer_data(database, seller_id, customer_id, body.phone)
+    return {k: v for k, v in receipt.items() if k != "_id"}
+
+
+@app.get("/api/sellers/{seller_id}/faq")
+def faq_suggestions(seller_id: str, database: StoreDB, status: str = "pending") -> list[dict]:
+    rows = database.faq_suggestions.find({"seller_id": seller_id, "status": status}, db.NO_ID)
+    return [
+        {**r, "examples": [e["text"] for e in r.get("examples", [])]}
+        for r in rows.sort("count", -1)
+    ]
+
+
+@app.post("/api/sellers/{seller_id}/insights")
+def insights_job(seller_id: str, database: StoreDB) -> dict:
+    from agent import memory
+
+    made = memory.run_insights(database, seller_id)
+    gaps = database.policy_gaps.count_documents({"seller_id": seller_id, "clustered": False})
+    return {"new_suggestions": len(made), "waiting_questions": gaps}
+
+
+class FaqDecision(BaseModel):
+    approve: bool
+    answer: str | None = Field(default=None, max_length=2000)
+
+
+@app.post("/api/faq/{suggestion_id}/decide")
+def decide_faq(suggestion_id: str, body: FaqDecision, database: StoreDB) -> dict:
+    from agent import memory
+
+    try:
+        out = memory.decide_faq(database, suggestion_id, body.answer, body.approve)
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
+    if out.get("document"):
+        out["document"] = {k: v for k, v in out["document"].items() if k != "_id"}
+    return out
 
 
 @app.get("/api/chat/{conversation_id}/updates")

@@ -87,6 +87,10 @@ def run_step(db, conversation_id: str | None, step: dict) -> None:
         chats.append_thread(db, conversation, "agent", step["agent"])
     elif step.get("resolve"):
         handoff.resolve(db, handoff.active(db, conversation_id)["handoff_id"])
+    elif step.get("end_chat"):  # Phase 7: the chat goes quiet; the profile job runs
+        from agent import memory
+
+        memory.update_profile(db, conversation_id)
 
 
 def run_loop_engine(db, turns: list) -> list[dict]:
@@ -96,6 +100,9 @@ def run_loop_engine(db, turns: list) -> list[dict]:
     out, conversation_id = [], None
     for text in turns:
         if isinstance(text, dict):
+            if text.get("new_chat"):  # Phase 7: the same shopper comes back later
+                conversation_id = None
+                continue
             run_step(db, conversation_id, text)
             continue
         r = chat.run_turn(db, text, conversation_id)

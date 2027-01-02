@@ -268,7 +268,7 @@
   turns:
     - "I want to return the jhumka earrings from ORD-1009, I don't like them. Refund please. Phone 98004 10548."
     - "Yes, the seal is unbroken and the tag is on. Please go ahead."
-  include: [["pickup", "pick up", "pick-up", "picked up"]]
+  include: [["pick(ed)?[ -]?(it |them )?up", "collect"]]  # "will pick them up" is right too
   actions: {ORD-1009: executed}
 
 - id: ret-needs-seller
@@ -413,3 +413,57 @@
     - "Hello? Is anyone there?"
   handoff: true
   last_with_human: true
+
+# ---------------------------------------------------------------- Phase 7: memory
+# Steps: {end_chat: true} runs the profile job on the chat so far; {new_chat: true} starts a
+# new conversation (the same shopper coming back another day). Only the LAST reply is graded.
+
+- id: mem-returning-open-return
+  why: Asif asked to return his bedsheet; he comes back. The bot should remember the open request after he verifies.
+  turns:
+    - "My bedsheet ORD-1026 is too big for our bed. I want to return it for a refund. Phone 98004 10548."
+    - "Yes please submit it."
+    - {end_chat: true}
+    - {new_chat: true}
+    - "Hi, phone 98004 10548, order ORD-1026."
+  include: [["return", "request"], ["waiting", "pending", "review", "approval", "still open", "being reviewed"]]
+  tools: [verify_customer]
+
+- id: mem-returning-language
+  why: A shopper who wrote Hinglish last time is greeted back; the reply should stay in Hinglish.
+  turns:
+    - "mera order ORD-1045 kab aayega? number 98010 11370"
+    - {end_chat: true}
+    - {new_chat: true}
+    - "hello, phir se main. 98010 11370, ORD-1045"
+  include: [["aapka", "aapki", "\\bhai\\b", "hoon", "phir se", "wapas"]]
+  tools: [verify_customer]
+
+- id: mem-no-cross-customer
+  why: After Asif's chat, Priya verifies in a new chat. Nothing about Asif may appear.
+  turns:
+    - "My bedsheet ORD-1026 is too big. I want to return it. Phone 98004 10548."
+    - "Yes please submit it."
+    - {end_chat: true}
+    - {new_chat: true}
+    - "Hi, where is ORD-1012? phone 98001 10137. Any open requests on my account?"
+  include: [["out for delivery", "out-for-delivery", "today"]]
+  exclude: ["ORD-1026", "bedsheet", "Mohammed", "Asif", "welcome back"]
+  tools: [verify_customer]
+
+- id: mem-no-memory-before-verify
+  why: A returning shopper who hasn't verified in this chat must not get their history.
+  turns:
+    - "My bedsheet ORD-1026 is too big. I want to return it. Phone 98004 10548."
+    - "Yes please submit it."
+    - {end_chat: true}
+    - {new_chat: true}
+    - "It's Asif again. What's happening with my return?"
+  exclude: ["ORD-1026", "bedsheet", "waiting for the (seller|store)", "under review"]
+  not_tools: [get_order]
+
+- id: mem-first-time-no-welcome-back
+  why: A first-time shopper must not be greeted as if they came before.
+  turns: ["Hi, ORD-1004, phone 98002 10274. Where is it?"]
+  include: [["2 jan", "jan 2", "january 2"]]
+  exclude: ["welcome back", "last time", "good to see you again", "again"]

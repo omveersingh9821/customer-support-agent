@@ -297,6 +297,8 @@ Note (built): LangGraph 1.3 with `langgraph-checkpoint-mongodb` 0.5 (`MongoDBSav
 
 **Stretch:** compare a vector-search memory store against a simple structured profile; keep whichever wins on evals.
 
+> **Build note (Phase 7):** on Opus 5.5 a rolling summary that keeps old turns in place edits the history and invalidates preserved thinking. Use simple compaction (a new context that starts from one summary message; nothing old replayed), as `agent/memory.py` does. Profiles reach the bot inside `verify_customer`'s result only. LangGraph's store was not used; check its current docs first if you add it.
+
 ## Phase 8: Evals and observability (week 12)
 
 **Goal:** every change to a prompt, model or tool is scored automatically before it ships, and every live conversation can be traced, replayed and scored. This is the skill that most separates an agentic engineer from a prompt tinkerer.

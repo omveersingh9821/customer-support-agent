@@ -200,9 +200,9 @@ def _collect_known(ctx: ToolContext, value) -> bool:
     changed = False
     if isinstance(value, dict):
         for k, v in value.items():
-            if k == "awb" and isinstance(v, str):
-                if v not in ctx.known.setdefault("awb", []):
-                    ctx.known["awb"].append(v)
+            if k in ("awb", "order_id") and isinstance(v, str):
+                if v not in ctx.known.setdefault(k, []):
+                    ctx.known[k].append(v)
                     changed = True
             else:
                 changed |= _collect_known(ctx, v)
@@ -281,6 +281,15 @@ def execute(ctx: ToolContext, name: str, raw_input: dict) -> tuple[dict, bool]:
         if result["verified"]:
             ctx.verified_customer_id = result.pop("customer_id")
             ctx.verify_failures = 0
+            proved = str(raw_input.get("order_id") or "").strip().upper()
+            if proved and proved not in ctx.known.setdefault("order_id", []):
+                ctx.known["order_id"].append(proved)  # an order this shopper proved is theirs
+            # Phase 7: memory of earlier chats, only now that THIS shopper is verified
+            from agent import memory
+
+            brief = memory.profile_brief(ctx.db, ctx.seller_id, ctx.verified_customer_id)
+            if brief:
+                result["returning_customer"] = brief
         else:
             ctx.verify_failures += 1
             left = MAX_VERIFY_FAILURES - ctx.verify_failures

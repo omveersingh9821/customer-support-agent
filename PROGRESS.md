@@ -1,6 +1,6 @@
 # Progress
 
-Current phase: **Phase 7: Memory** (next). Phases 0 to 6 complete.
+Current phase: **Phase 8: Evals and observability** (next). Phases 0 to 7 complete.
 
 ## Phase 0
 
@@ -155,4 +155,25 @@ Key learnings:
 - Honest measurement: with guards off, Opus 5.5 alone scored 28/30 on the same attacks; the guards are insurance, proven with a scripted misbehaving model.
 
 Stretch (not done yet): wire the same guards into the LangChain agent with middleware; multi-turn red-team attacks.
+
+## Phase 7
+
+Status: **complete**. All 3 exit criteria pass. Notes: [docs/notes/phase-7.md](docs/notes/phase-7.md)
+
+- [x] A 60-turn conversation stays under the token budget without losing the order (live: peak 21,002 / 30,000 tokens, 3 new contexts, turn 60 named ORD-1012 and its status; ₹442)
+- [x] Returning-customer evals use the right history, never another customer's (5/5 `mem-*` cases)
+- [x] Deleting a customer removes their profile, messages and embeddings (tested across every collection, including unverified chats with their phone)
+
+Regression: full suite 61/61 (after fixing one grader), red-team 30/30. 171 offline tests.
+
+Key learnings:
+
+- Three memories, three lifetimes: this chat (messages + summary), one shopper (profile, 180-day TTL), one seller (FAQ suggestions the seller approves).
+- On Opus 5.5, compaction must not rewrite old turns: start a fresh context from a summary ("simple compaction") and keep facts (verification, requests) in the database.
+- The model describes (language, mood, issue); the database states facts (orders, open requests, read live).
+- Memory is personal data: shown only inside verify_customer's result, scoped by seller and customer, deletable, expiring.
+- The bot finds unanswered questions; the seller writes the answers.
+- Long chats cost real money (₹7.40 a turn here); compaction bounds tokens, caching (Phase 9) will cut the price.
+
+Stretch (not done yet): vector memory vs structured profile on the `mem-*` evals; a lower compaction threshold.
 

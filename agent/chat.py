@@ -31,7 +31,7 @@ from collections.abc import Iterator
 import anthropic
 from pymongo.database import Database
 
-from agent import guards, handoff, llm, loop, tools
+from agent import guards, handoff, llm, loop, memory, tools
 from agent.prompts import render_system_prompt
 from store import chats
 
@@ -106,6 +106,7 @@ def start_or_load(db: Database, conversation_id: str | None, seller_id: str) -> 
     if seller is None:
         raise ChatError(f"Seller {seller_id} not found", status=404)
     chats.ensure_chat_schema(db)
+    memory.ensure_memory_schema(db)
     conversation = chats.create_conversation(
         db,
         seller_id=seller_id,
@@ -123,15 +124,30 @@ def build_messages(history: list[dict], new_message: str, note: str | None = Non
     accepts a mid-conversation system message only after a user message, and the model
     treats it as coming from us, not from the shopper (so it can't be faked by typing).
     """
-    messages = [
-        {"role": row["role"], "content": row["content"]}
-        for row in history
-        if row["role"] in ("user", "assistant", "system")
-    ]
-    messages.append({"role": "user", "content": new_message})
+    messages: list[dict] = []
+    summary = None  # Phase 7: a compaction summary opens the next user message
+    for row in history:
+        if row["role"] == "summary":
+            summary = row["content"]
+        elif row["role"] in ("user", "assistant", "system"):
+            messages.append({"role": row["role"], "content": _with_summary(row, summary)})
+            summary = None if row["role"] == "user" else summary
+    messages.append(
+        {
+            "role": "user",
+            "content": _with_summary({"role": "user", "content": new_message}, summary),
+        }
+    )
     if note:
         messages.append({"role": "system", "content": note})
     return messages
+
+
+def _with_summary(row: dict, summary: str | None):
+    """Same input, same bytes every turn: the summary and the message become two text blocks."""
+    if not summary or row["role"] != "user" or not isinstance(row["content"], str):
+        return row["content"]
+    return [{"type": "text", "text": summary}, {"type": "text", "text": row["content"]}]
 
 
 def pending_news(db: Database, conversation_id: str) -> tuple[str | None, list, list]:
@@ -188,6 +204,13 @@ def stream_reply(
         }
         return
 
+    if memory.needs_compaction(conversation):
+        # Phase 7: summarise everything so far and start a fresh context from the summary.
+        info = memory.compact(db, conversation)
+        conversation = chats.get_conversation(db, conversation_id)
+        yield {"type": "compacted", "epoch": info["epoch"], "summary": info["summary"],
+               "summarised_rows": info["summarised_rows"]}  # fmt: skip
+
     if conversation["last_context_tokens"] > context_budget():
         # Don't spend money on a context that has outgrown its budget: hand off instead.
         handoff.auto_handoff(
@@ -206,7 +229,7 @@ def stream_reply(
         }
         return
 
-    history = chats.get_messages(db, conversation_id)
+    history = memory.model_rows(db, conversation)  # only the current epoch
     model = conversation["model"]
     params = {
         "model": model,
@@ -407,6 +430,7 @@ def stream_reply(
         },
     )
 
+    memory.log_policy_gap(db, ctx_conversation(db, conversation_id), message, reply, tool_names)
     if update_ids:
         db.store_updates.update_many({"_id": {"$in": update_ids}}, {"$set": {"delivered": True}})
     if thread_ids:
@@ -574,3 +598,8 @@ def _blocked_turn(db: Database, conversation: dict, message: str, verdict) -> It
         "latency_s": 0.0,
         "user_tokens": 0,
     }
+
+
+def ctx_conversation(db: Database, conversation_id: str) -> dict:
+    """The conversation as saved now (verification may have changed during the turn)."""
+    return chats.get_conversation(db, conversation_id)
