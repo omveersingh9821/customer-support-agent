@@ -39,6 +39,7 @@ RETURN_STATUSES = [
     "pending_approval",
     "approved",
     "rejected",
+    "pickup_scheduled",
     "picked_up",
     "refunded",
 ]

@@ -22,6 +22,13 @@ Phase 2: one turn can be several rows. `kind` says which:
   tool_call    an assistant step that asked for tools (replayed, not shown)
   tool_result  our answers to those tools, sent as a user message (replayed, not shown)
 Every row is replayed to the API in order; only `message` rows are displayed.
+
+Phase 5 adds two kinds:
+  store_update  a system message placed right after the shopper's message, carrying news
+                the shopper hasn't been told (a seller approved a return, a human agent's
+                messages). Replayed like every other row, so history stays append-only.
+  human_thread  role "thread": messages while a human agent has the chat. NOT sent to the
+                model as they are; they reach it later inside a store_update.
   traces        {conversation_id, turn, end, steps: [model and tool steps]}
 
 Why assistant messages keep `content` (the raw API blocks) as well as `text`:
@@ -100,22 +107,7 @@ def save_turn(db: Database, conversation: dict, rows: list[dict], totals: dict) 
     totals: {"context_tokens", "input_tokens", "output_tokens", "cost_usd"} for the turn.
     """
     conversation_id = conversation["conversation_id"]
-    last = db.messages.find_one(
-        {"conversation_id": conversation_id}, {"seq": 1}, sort=[("seq", DESCENDING)]
-    )
-    seq = (last["seq"] + 1) if last else 1
-    stamp = now()
-    docs = [
-        {
-            **row,
-            "conversation_id": conversation_id,
-            "seller_id": conversation["seller_id"],
-            "seq": seq + offset,
-            "created_at": stamp,
-        }
-        for offset, row in enumerate(rows)
-    ]
-    db.messages.insert_many(docs)
+    stamp = append_rows(db, conversation, rows)
 
     update: dict = {
         "$inc": {
@@ -129,6 +121,41 @@ def save_turn(db: Database, conversation: dict, rows: list[dict], totals: dict) 
     if not conversation.get("title"):
         update["$set"]["title"] = rows[0]["text"][:60]
     db.conversations.update_one({"conversation_id": conversation_id}, update)
+
+
+def append_rows(db: Database, conversation: dict, rows: list[dict]) -> datetime:
+    """Append rows with the next sequence numbers (no totals: see save_turn)."""
+    conversation_id = conversation["conversation_id"]
+    last = db.messages.find_one(
+        {"conversation_id": conversation_id}, {"seq": 1}, sort=[("seq", DESCENDING)]
+    )
+    seq = (last["seq"] + 1) if last else 1
+    stamp = now()
+    db.messages.insert_many(
+        [
+            {
+                **row,
+                "conversation_id": conversation_id,
+                "seller_id": conversation["seller_id"],
+                "seq": seq + offset,
+                "created_at": stamp,
+            }
+            for offset, row in enumerate(rows)
+        ]
+    )
+    db.conversations.update_one(
+        {"conversation_id": conversation_id}, {"$set": {"updated_at": stamp}}
+    )
+    return stamp
+
+
+def append_thread(db: Database, conversation: dict, sender: str, text: str) -> None:
+    """A message while a human has the chat: 'shopper' or 'agent'. Not sent to the model."""
+    append_rows(
+        db,
+        conversation,
+        [{"role": "thread", "kind": "human_thread", "from": sender, "text": text, "noted": False}],
+    )
 
 
 def save_trace(db: Database, conversation: dict, turn: int, end: str, trace: list[dict]) -> None:

@@ -19,6 +19,13 @@ Phase 2's four rules still hold:
 
 search_policies stays local: RAG over the seller's documents is the platform's own
 feature, not a store connector.
+
+Phase 5 adds WRITES, with one more rule: the model never calls a write tool.
+   - visibility "internal": the tool is hidden from the model and refused if the model
+     names it anyway. Only our own code calls it, through call_internal().
+   - write: call_internal() also refuses unless it is handed an action that is
+     "approved" (by the seller or a named rule) for this same customer and order.
+   The model's tools for returns, cancellations and handoff live in agent/actions.py.
 """
 
 from dataclasses import dataclass, field
@@ -141,8 +148,50 @@ def _run_local(ctx: ToolContext, raw: dict) -> tuple[dict, bool]:
 
 def definitions(ctx: ToolContext) -> list[dict]:
     """Every tool the model may call for this seller: discovered from MCP, plus local ones."""
+    from agent import actions
+
     remote = mcp_host.for_seller(ctx.db, ctx.seller_id).tools
-    return [t.definition for t in remote.values()] + [SEARCH_POLICIES]
+    visible = [t.definition for t in remote.values() if not _internal(t.policy)]
+    return visible + [SEARCH_POLICIES, *actions.DEFINITIONS]
+
+
+def _internal(policy: dict) -> bool:
+    return policy.get("visibility") == "internal" or bool(policy.get("write"))
+
+
+class WriteNotApproved(Exception):
+    pass
+
+
+def call_internal(
+    db: Database,
+    seller_id: str,
+    customer_id: str | None,
+    name: str,
+    args: dict,
+    approved_action: dict | None = None,
+) -> tuple[dict, bool]:
+    """Our code calling an internal store tool. The ONLY path to a write tool."""
+    tool = mcp_host.for_seller(db, seller_id).tools.get(name)
+    if tool is None:
+        return error("unknown_tool", f"No internal tool {name}.", "Report a bug."), True
+    if tool.policy.get("write"):
+        a = approved_action or {}
+        fresh = db.pending_actions.find_one({"action_id": a.get("action_id")}) or {}
+        if not (
+            fresh.get("status") == "approved"
+            and fresh.get("customer_id") == customer_id
+            and fresh.get("order_id") == args.get("order_id")
+            and fresh.get("seller_id") == seller_id
+        ):
+            raise WriteNotApproved(f"{name} needs an approved action for this order")
+    if not customer_id:
+        return NOT_VERIFIED, True
+    args = dict(args)
+    for arg in tool.policy.get("host_args", []):
+        args[arg] = customer_id
+    ctx = ToolContext(db=db, seller_id=seller_id)
+    return _call(ctx, name, args)
 
 
 def _collect_known(ctx: ToolContext, value) -> bool:
@@ -180,9 +229,17 @@ def _call(ctx: ToolContext, name: str, args: dict) -> tuple[dict, bool]:
 
 def execute(ctx: ToolContext, name: str, raw_input: dict) -> tuple[dict, bool]:
     """Run one tool call. Returns (result, is_error). Never raises for bad model input."""
+    from agent import actions
+
     raw_input = dict(raw_input or {})
     if name == "search_policies":
         return _run_local(ctx, raw_input)
+    if name in actions.NAMES:
+        if ctx.verify_failures >= MAX_VERIFY_FAILURES and name != "handoff_to_human":
+            return LOCKED, True
+        if name in actions.NEEDS_VERIFICATION and not ctx.verified_customer_id:
+            return NOT_VERIFIED, True
+        return actions.run(ctx, name, raw_input)
     try:
         catalog = mcp_host.for_seller(ctx.db, ctx.seller_id).tools
     except Exception:  # noqa: BLE001 - a server could not be reached at all
@@ -192,8 +249,8 @@ def execute(ctx: ToolContext, name: str, raw_input: dict) -> tuple[dict, bool]:
             "Apologise, say you can't look this up at the moment, and offer a support agent.",
         ), True
     tool = catalog.get(name)
-    if tool is None:
-        names = ", ".join([*catalog, "search_policies"])
+    if tool is None or _internal(tool.policy):  # internal tools don't exist for the model
+        names = ", ".join(d["name"] for d in definitions(ctx))
         return error(
             "unknown_tool", f"There is no tool named {name}.", f"Use one of: {names}."
         ), True

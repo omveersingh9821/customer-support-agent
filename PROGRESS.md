@@ -1,6 +1,6 @@
 # Progress
 
-Current phase: **Phase 5: Human approval and handoff** (next). Phases 0 to 4 complete.
+Current phase: **Phase 6: Guardrails and safety** (next). Phases 0 to 5 complete.
 
 ## Phase 0
 
@@ -111,4 +111,28 @@ Key learnings:
 Open: a real Shopify dev store run; a real courier aggregator; Atlas blocked this machine's IP on 2027-01-02 (integration tests not re-run).
 
 Stretch (not done): seller policies as MCP resources; publish one server.
+
+## Phase 5
+
+Status: **complete**. All 3 exit criteria pass. Notes: [docs/notes/phase-5.md](docs/notes/phase-5.md) (detail: [docs/notes/detailed/phase-5-detailed.md](docs/notes/detailed/phase-5-detailed.md))
+
+- [x] No write action ever runs without approval or a matching auto-approve rule (tested): every-path write audit, write tools hidden from the model, forged approvals refused, idempotent execute
+- [x] A paused return resumes correctly after a server restart: two separate processes on a real MongoDB (`tests/test_restart.py`); LangGraph `interrupt()` + `MongoDBSaver`
+- [x] Every handoff carries a summary a human can act on in under 30 seconds: cards checked in code (summary ≤ 60 words, card ≤ 100 ≈ 30 s), in tests and all handoff evals
+
+Evals **56/56** on the final code (20 order + 15 policy + 21 returns, cancellations and handoff), ₹352 per full run. 122 offline tests, 5 integration tests.
+
+Key learnings:
+
+- The bot may request a write, never make one: write tools are internal, and the only caller re-reads an approved action from the database.
+- Decisions on money are code (dates, categories, amounts); the policy text explains them.
+- Durable execution: the pause lives in MongoDB (checkpoint) next to the business record (`pending_actions`); a click days later, on another process, resumes it.
+- The resume trap: the paused node re-runs from the top, so no side effects before `interrupt()`, conditional status updates, idempotency keys.
+- Outside news (a seller's decision, a human's messages) enters the chat as a system message after the user message: trusted, once, append-only.
+- Some handoffs are code's call (legal words, lockout, failures); the card has a word budget.
+- Tool schemas steer conversations: a required field made the bot ask questions it didn't need. Every eval fix needs a full rerun: one fix broke another case.
+
+Open: Atlas still blocks this machine's IP (restart test ran on a temporary local MongoDB); seller login and WhatsApp buttons; Shopify writes.
+
+Stretch (not done): turn human agents' replies into eval data. Prompt caching (Phase 1 stretch) now saves the most: ~5,000 input tokens repeat on every model call.
 

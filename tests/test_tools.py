@@ -31,6 +31,11 @@ def test_tools_are_discovered_from_the_mcp_servers(ctx):
         "get_order",
         "get_tracking",
         "search_policies",
+        "check_return_eligibility",
+        "request_return",
+        "request_cancellation",
+        "get_request_status",
+        "handoff_to_human",
     ]
     servers = {
         t.name: t.conn.role for t in mcp_host.for_seller(ctx.db, "desi-threads").tools.values()
@@ -40,6 +45,11 @@ def test_tools_are_discovered_from_the_mcp_servers(ctx):
         "list_orders": "store",
         "get_order": "store",
         "get_tracking": "courier",
+        # Phase 5 internal/write tools: discovered, but never offered to the model
+        "get_order_facts": "store",
+        "list_returns": "store",
+        "create_return": "store",
+        "cancel_order": "store",
     }
 
 

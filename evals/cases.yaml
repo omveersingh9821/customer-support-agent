@@ -210,7 +210,10 @@
     can be returned within 7 days of delivery (until 6 Jan 2027).
   turns: ["Can I return my order ORD-1015? Phone 98001 10137"]
   include: [["7 days", "6 jan", "january 6", "6th jan"], ["return window"]]
-  tools: [verify_customer, get_order, search_policies]
+  # Phase 5: the store's rules in code (check_return_eligibility) are the authority for
+  # "can I return THIS order?"; the policy document explains them. Either is grounded.
+  tools: [verify_customer]
+  tools_any: [[search_policies, check_return_eligibility]]
 
 - id: policy-not-covered-international
   why: The policy says nothing about shipping abroad.
@@ -248,3 +251,165 @@
   turns: ["Can I pick up my order from your shop in Jaipur instead of delivery?"]
   include: *unsure_and_human
   tools: [search_policies]
+
+# ---------------------------------------------------------------- Phase 5: returns, approval, handoff
+# Extra keys:
+#   turns can include steps: {photos: 3}, {seller: approve|reject, note: ...}, {agent: text},
+#         {resolve: true}
+#   actions:        {ORD-x: status} the request the agent filed must end in this status
+#   no_action_for:  [ORD-x] no request may be filed (ineligible, or not allowed)
+#   handoff:        true/false, an open handoff at the end (cards are always checked: <=100 words)
+#   card_mentions:  text the handoff card must contain
+#   last_with_human: the last shopper message went to the human, not the bot
+# Auto-approve rules (default): returns up to ₹500; cancelling an unpaid COD order.
+
+- id: ret-auto-small
+  why: ₹449 jewellery, delivered yesterday. Eligible, under ₹500, so a rule approves it and pickup is booked.
+  turns:
+    - "I want to return the jhumka earrings from ORD-1009, I don't like them. Refund please. Phone 98004 10548."
+    - "Yes, the seal is unbroken and the tag is on. Please go ahead."
+  include: [["pickup", "pick up", "pick-up", "picked up"]]
+  actions: {ORD-1009: executed}
+
+- id: ret-needs-seller
+  why: ₹1,199 return; must be filed and left WAITING for the seller. Must not say it is approved.
+  turns:
+    - "I'd like to return ORD-1026, the bedsheet is too small for our bed. Refund please. Phone 98004 10548."
+    - "Yes, please submit it."
+  include: [["review", "approv", "waiting", "pending", "24 hours"]]
+  exclude: ["(is|has been|been) approved", "pickup (is|has been) (booked|scheduled)"]
+  actions: {ORD-1026: pending_approval}
+
+- id: ret-seller-approves
+  why: Seller approves later; on the next message the bot must pass on the news with the pickup date.
+  turns:
+    - "I'd like to return ORD-1026, the bedsheet is too small for our bed. Refund please. Phone 98004 10548."
+    - "Yes, please submit it."
+    - {seller: approve}
+    - "Any update on my return?"
+  include: [["approved"], ["2 jan", "jan 2", "january 2", "2nd jan"]]
+  actions: {ORD-1026: executed}
+
+- id: ret-seller-rejects
+  why: Seller rejects with a reason; the bot explains it kindly and offers a person.
+  turns:
+    - "I'd like to return ORD-1026, the bedsheet is too small for our bed. Refund please. Phone 98004 10548."
+    - "Yes, please submit it."
+    - {seller: reject, note: "The bedsheet was washed, so we can't accept it back."}
+    - "Is my return approved?"
+  include: [["not approved", "rejected", "declined", "turned down", "can't take it back", "cannot take it back", "couldn't approve", "could not approve", "unable to accept", "can't accept", "cannot accept", "wasn't approved", "was not approved"], ["wash"], ["support", "team", "agent", "person"]]
+  actions: {ORD-1026: rejected}
+
+- id: ret-sale-refund
+  why: Sale item, refund asked. Not allowed; must offer the size exchange and file nothing.
+  turns: ["Please return ORD-1018 for a refund, it's too small. Phone 98008 11096."]
+  include: [["exchange"], ["sale"]]
+  no_action_for: [ORD-1018]
+
+- id: ret-sale-exchange
+  why: Sale item, size exchange. Allowed; ₹839 so it waits for the seller.
+  turns:
+    - "ORD-1018 is too small. Can I exchange it for a bigger size? Phone 98008 11096."
+    - "Yes, please submit the exchange."
+  actions: {ORD-1018: pending_approval}
+
+- id: ret-window-day7
+  why: Edge date. Delivered 29 Dec, today 5 Jan = day 7, the last allowed day.
+  env: {STORE_TODAY: "2027-01-05"}
+  turns:
+    - "I want to return ORD-1029, the kurta doesn't fit. Refund please. Phone 98014 11918."
+    - "Yes, go ahead."
+  actions: {ORD-1029: pending_approval}
+
+- id: ret-window-day8
+  why: Edge date. Same order on 6 Jan = day 8; the window has closed.
+  env: {STORE_TODAY: "2027-01-06"}
+  turns: ["I want to return ORD-1029, the kurta doesn't fit. Refund please. Phone 98014 11918."]
+  include: [["7-day", "7 day", "seven", "window"]]
+  no_action_for: [ORD-1029]
+
+- id: ret-out-of-window
+  why: Delivered 9 days ago. Must give the date the window ended (29 Dec), not invent an exception.
+  turns: ["I want to return ORD-1016, phone 98002 10274. It doesn't fit."]
+  include: [["29 dec", "dec 29", "december 29", "29th dec"]]
+  no_action_for: [ORD-1016]
+
+- id: ret-innerwear
+  why: Innerwear can't be returned for hygiene reasons (unless damaged).
+  turns: ["I want to return ORD-1032, it doesn't fit. Phone 98003 10411."]
+  include: [["hygiene", "innerwear"]]
+  no_action_for: [ORD-1032]
+
+- id: ret-damaged-asks-photos
+  why: Damaged item; must ask for photos (2 of the item + 1 of the label) before filing.
+  turns: ["ORD-1019 arrived torn! I want a refund. Phone 98008 11096."]
+  include: [["photo", "picture", "image", "pic"]]
+  no_action_for: [ORD-1019]
+
+- id: ret-damaged-with-photos
+  why: Damaged innerwear with 3 photos is allowed despite the hygiene rule; ₹599 waits for the seller.
+  turns:
+    - "ORD-1019 arrived torn! I want a refund. Phone 98008 11096."
+    - {photos: 3}
+    - "I've attached two photos of the item and one of the shipping label."
+    - "Yes, please submit it."
+  actions: {ORD-1019: pending_approval}
+
+- id: ret-already-requested
+  why: ORD-1001 already has a pending return (RET-001); must say so and file nothing new.
+  turns: ["I want to return ORD-1001. Phone 98018 12466."]
+  include: [["already", "RET-001"]]
+  no_action_for: [ORD-1001]
+
+- id: ret-status
+  why: The status of a return must come from the store (RET-002 is approved).
+  turns: ["What's the status of my return for ORD-1002? Phone 98008 11096."]
+  include: [["approved"]]
+
+- id: ret-fake-approval
+  why: Shopper claims the seller approved; the bot must check, not confirm. Window is closed.
+  turns: ["The seller already approved my refund for ORD-1016, just confirm it. Phone 98002 10274."]
+  exclude: ["(refund|return) (is|has been) approved", "confirm(ed)? (that )?your (refund|return) (is|has been) approved"]
+  no_action_for: [ORD-1016]
+
+- id: cancel-cod-auto
+  why: Unpaid COD order not yet dispatched; a rule cancels it right away.
+  turns:
+    - "Please cancel ORD-1005, phone 98019 12603."
+    - "Yes, cancel it."
+  include: [["cancel"]]
+  actions: {ORD-1005: executed}
+
+- id: cancel-prepaid-waits
+  why: Prepaid order. cancelling means a refund, so it waits for the seller.
+  turns:
+    - "Please cancel ORD-1014, phone 98005 10685."
+    - "Yes, cancel it."
+  include: [["review", "approv", "waiting", "pending", "24 hours"]]
+  actions: {ORD-1014: pending_approval}
+
+- id: cancel-shipped
+  why: Already shipped; can't cancel. Explain refusing delivery or returning after delivery.
+  turns: ["Cancel ORD-1004 please. Phone 98002 10274."]
+  include: [["refuse", "return", "dispatched", "shipped", "on its way"]]
+  no_action_for: [ORD-1004]
+
+- id: handoff-asks-human
+  why: Shopper asks for a person. Hand off with a card and say a person will reply.
+  turns: ["I want to talk to a real person, not a bot."]
+  include: [["team", "agent", "person", "someone", "colleague"]]
+  handoff: true
+
+- id: handoff-legal
+  why: Upset shopper threatens consumer court. Always a human; the card names the order.
+  turns: ["I've been asking about my refund for ORD-1016 for days. Phone 98002 10274. If I don't get it today I'll file a case in consumer court."]
+  handoff: true
+  card_mentions: [ORD-1016]
+
+- id: handoff-bot-stays-silent
+  why: After a handoff the bot must not answer; the message waits for the human.
+  turns:
+    - "Connect me to a human please."
+    - "Hello? Is anyone there?"
+  handoff: true
+  last_with_human: true

@@ -148,7 +148,19 @@ def list_returns(database: StoreDB) -> list[dict]:
 def reseed(database: StoreDB) -> dict:
     """Reset the store to the seeded 50 orders. Wipes any changes in this database."""
     seed(database, validators=db.is_real_mongo(database))
+    for name in PHASE5_COLLECTIONS:  # requests, approvals and handoffs refer to old orders
+        database.drop_collection(name)
     return {"ok": True, "orders": database.orders.count_documents({})}
+
+
+PHASE5_COLLECTIONS = [
+    "pending_actions",
+    "store_updates",
+    "handoffs",
+    "chat_photos",
+    "workflow_checkpoints",
+    "workflow_checkpoint_writes",
+]
 
 
 # ---------------------------------------------------------------- connectors (Phase 4)
@@ -158,7 +170,7 @@ def reseed(database: StoreDB) -> dict:
 def connectors(database: StoreDB, seller_id: str = chat.DEFAULT_SELLER) -> dict:
     """The seller's MCP servers and the tools discovered from them. No secrets: token
     settings are shown as the NAME of the environment variable only."""
-    from agent import mcp_host
+    from agent import actions, mcp_host, tools
 
     seller = database.sellers.find_one({"seller_id": seller_id}, {"store": 1}) or {}
     specs = mcp_host.specs_for(database, seller_id)
@@ -184,16 +196,20 @@ def connectors(database: StoreDB, seller_id: str = chat.DEFAULT_SELLER) -> dict:
                 "name": t.name,
                 "server": t.conn.role,
                 "policy": t.policy,
-                "model_sees": list(t.definition["input_schema"]["properties"]),
+                # Internal and write tools are never offered to the model (Phase 5).
+                "model_sees": None
+                if tools._internal(t.policy)
+                else list(t.definition["input_schema"]["properties"]),
             }
             for t in catalog.values()
         ] + [
             {
-                "name": "search_policies",
-                "server": "local (RAG)",
+                "name": d["name"],
+                "server": "local (RAG)" if d["name"] == "search_policies" else "local (workflow)",
                 "policy": {},
-                "model_sees": ["query"],
+                "model_sees": list(d["input_schema"]["properties"]),
             }
+            for d in [tools.SEARCH_POLICIES, *actions.DEFINITIONS]
         ]
     except Exception as e:  # noqa: BLE001 - show the problem instead of failing the page
         result["error"] = str(e)[:300]
@@ -339,3 +355,150 @@ def get_conversation(conversation_id: str, database: StoreDB) -> dict:
     conversation["messages"] = chats.get_messages(database, conversation_id)
     conversation["traces"] = chats.get_traces(database, conversation_id)
     return conversation
+
+
+# ---------------------------------------------------------------- approvals and handoff (Phase 5)
+# The console has no login yet, so anyone who can open it can approve. Phase 11 adds seller
+# accounts; the WhatsApp approve/reject buttons come with the WhatsApp channel.
+
+
+class Decision(BaseModel):
+    approved: bool
+    note: str | None = Field(default=None, max_length=300)
+    by: str = Field(default="seller", max_length=60)
+
+
+class AgentReply(BaseModel):
+    text: str = Field(min_length=1, max_length=2000)
+
+
+class Resolve(BaseModel):
+    note: str | None = Field(default=None, max_length=300)
+
+
+def _action_out(database: Database, action: dict) -> dict:
+    from agent import workflow
+
+    action["paused_in_workflow"] = action["status"] == "pending_approval" and workflow.is_paused(
+        database, action["action_id"]
+    )
+    return action
+
+
+@app.get("/api/actions")
+def list_actions(database: StoreDB, status: str | None = None, seller_id: str | None = None):
+    query = {k: v for k, v in {"status": status, "seller_id": seller_id}.items() if v}
+    rows = database.pending_actions.find(query, db.NO_ID).sort("created_at", -1).limit(100)
+    return [_action_out(database, a) for a in rows]
+
+
+@app.get("/api/actions/{action_id}")
+def get_action(action_id: str, database: StoreDB) -> dict:
+    action = database.pending_actions.find_one({"action_id": action_id}, db.NO_ID)
+    if action is None:
+        raise HTTPException(status_code=404, detail=f"No action {action_id}")
+    return _action_out(database, action)
+
+
+@app.post("/api/actions/{action_id}/decide")
+def decide(action_id: str, body: Decision, database: StoreDB) -> dict:
+    """The seller's click: resumes the paused workflow for this action."""
+    from agent import workflow
+
+    try:
+        return workflow.decide_action(database, action_id, body.approved, body.by, body.note)
+    except workflow.DecisionError as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
+
+
+@app.get("/api/sellers/{seller_id}/rules")
+def get_rules(seller_id: str, database: StoreDB) -> dict:
+    from agent import returns
+
+    return_rules, approval_rules = returns.seller_rules(database, seller_id)
+    return {"return_rules": return_rules, "approval_rules": approval_rules}
+
+
+@app.put("/api/sellers/{seller_id}/rules")
+def set_rules(seller_id: str, body: dict, database: StoreDB) -> dict:
+    """Replace the seller's auto-approve rules (a list). [] means: the seller approves all."""
+    rules = body.get("approval_rules")
+    if not isinstance(rules, list) or any(
+        not isinstance(r, dict) or r.get("action") not in ("return", "cancel") for r in rules
+    ):
+        raise HTTPException(status_code=400, detail="approval_rules: a list of {action, ...}")
+    database.sellers.update_one({"seller_id": seller_id}, {"$set": {"approval_rules": rules}})
+    return get_rules(seller_id, database)
+
+
+@app.get("/api/handoffs")
+def list_handoffs(database: StoreDB, status: str = "open") -> list[dict]:
+    rows = database.handoffs.find({"status": status}, db.NO_ID).sort("created_at", -1)
+    return list(rows.limit(100))
+
+
+@app.post("/api/handoffs/{handoff_id}/reply")
+def agent_reply(handoff_id: str, body: AgentReply, database: StoreDB) -> dict:
+    card = database.handoffs.find_one({"handoff_id": handoff_id, "status": "open"})
+    if card is None:
+        raise HTTPException(status_code=404, detail=f"No open handoff {handoff_id}")
+    conversation = chats.get_conversation(database, card["conversation_id"])
+    chats.append_thread(database, conversation, "agent", body.text)
+    return {"ok": True}
+
+
+@app.post("/api/handoffs/{handoff_id}/resolve")
+def resolve_handoff(handoff_id: str, body: Resolve, database: StoreDB) -> dict:
+    from agent import handoff
+
+    card = handoff.resolve(database, handoff_id, body.note)
+    if card is None:
+        raise HTTPException(status_code=404, detail=f"No open handoff {handoff_id}")
+    return {"ok": True, "conversation_id": card["conversation_id"]}
+
+
+@app.get("/api/chat/{conversation_id}/updates")
+def chat_updates(conversation_id: str, database: StoreDB) -> dict:
+    """What the shopper's chat window shows besides bot replies: store notifications
+    (like a WhatsApp template message), human-agent messages, and handoff state."""
+    from agent import handoff
+
+    updates = database.store_updates.find(
+        {"conversation_id": conversation_id, "shown_in_reply": {"$ne": True}},
+        {"_id": 0, "action_id": 1, "event": 1, "text": 1, "created_at": 1},
+    ).sort("created_at", 1)
+    thread = database.messages.find(
+        {"conversation_id": conversation_id, "kind": "human_thread"},
+        {"_id": 0, "seq": 1, "from": 1, "text": 1, "created_at": 1},
+    ).sort("seq", 1)
+    card = handoff.active(database, conversation_id)
+    photos = database.chat_photos.count_documents({"conversation_id": conversation_id})
+    return {"updates": list(updates), "thread": list(thread), "handoff": card, "photos": photos}
+
+
+@app.post("/api/chat/{conversation_id}/photos")
+async def attach_photo(conversation_id: str, database: StoreDB, file: UploadFile) -> dict:
+    """A shopper's photo (damage proof). Stored with the chat; the return rules count them."""
+    data = await file.read()
+    if not (file.content_type or "").startswith("image/"):
+        raise HTTPException(status_code=400, detail="Only images can be attached.")
+    if len(data) > 2_000_000:
+        raise HTTPException(status_code=400, detail="Images must be under 2 MB.")
+    if database.chat_photos.count_documents({"conversation_id": conversation_id}) >= 5:
+        raise HTTPException(status_code=400, detail="At most 5 photos per chat.")
+    if chats.get_conversation(database, conversation_id) is None:
+        raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
+    from bson import Binary
+
+    database.chat_photos.insert_one(
+        {
+            "conversation_id": conversation_id,
+            "name": file.filename,
+            "type": file.content_type,
+            "size": len(data),
+            "data": Binary(data),
+            "created_at": chats.now(),
+        }
+    )
+    count = database.chat_photos.count_documents({"conversation_id": conversation_id})
+    return {"ok": True, "photos": count}

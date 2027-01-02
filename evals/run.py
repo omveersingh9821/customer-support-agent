@@ -66,12 +66,38 @@ def use_fake_shopify() -> None:
 # ---------------------------------------------------------------- engines
 
 
-def run_loop_engine(db, turns: list[str]) -> list[dict]:
+def run_step(db, conversation_id: str | None, step: dict) -> None:
+    """A non-shopper step between turns (Phase 5): photos, a seller's click, a human agent."""
+    from agent import handoff, workflow
+    from store import chats
+
+    if "photos" in step:
+        for i in range(step["photos"]):
+            db.chat_photos.insert_one({"conversation_id": conversation_id, "name": f"p{i}.jpg"})
+    elif "seller" in step:
+        action = db.pending_actions.find_one(
+            {"status": "pending_approval"}, sort=[("created_at", -1)]
+        )
+        if action is None:
+            raise AssertionError("no request was waiting for the seller")
+        workflow.decide_action(db, action["action_id"], step["seller"] == "approve",
+                               by="seller", note=step.get("note"))  # fmt: skip
+    elif "agent" in step:
+        conversation = chats.get_conversation(db, conversation_id)
+        chats.append_thread(db, conversation, "agent", step["agent"])
+    elif step.get("resolve"):
+        handoff.resolve(db, handoff.active(db, conversation_id)["handoff_id"])
+
+
+def run_loop_engine(db, turns: list) -> list[dict]:
     """The hand-written loop (agent/loop.py) through the normal chat code path."""
     from agent import chat
 
     out, conversation_id = [], None
     for text in turns:
+        if isinstance(text, dict):
+            run_step(db, conversation_id, text)
+            continue
         r = chat.run_turn(db, text, conversation_id)
         conversation_id = r["conversation_id"]
         out.append(
@@ -82,7 +108,8 @@ def run_loop_engine(db, turns: list[str]) -> list[dict]:
                 "trace": r.get("trace", []),
                 "cost_inr": r.get("cost_inr") or 0.0,
                 "steps": r.get("steps", 0),
-                "end": r.get("handoff") or "done",
+                "end": "done" if r.get("saved") else (r.get("handoff") or "not_saved"),
+                "with_human": bool(r.get("with_human")),
             }
         )
     return out
@@ -100,6 +127,34 @@ ENGINES = {"loop": run_loop_engine, "langchain": run_langchain_engine}
 # ---------------------------------------------------------------- grading
 
 
+def grade_state(case: dict, db) -> list[str]:
+    """Phase 5: check what happened in the STORE, not only what the bot said."""
+    from agent import handoff
+
+    failures = []
+    actions = {a["order_id"]: a for a in db.pending_actions.find()}
+    for order_id, status in (case.get("actions") or {}).items():
+        got = actions.get(order_id, {}).get("status")
+        if got != status:
+            failures.append(f"{order_id}: request status {got}, expected {status}")
+    for order_id in case.get("no_action_for", []):
+        if order_id in actions:
+            failures.append(f"{order_id}: a request was created but must not be")
+    cards = list(db.handoffs.find({"status": "open"}))
+    if "handoff" in case and bool(cards) != case["handoff"]:
+        failures.append(f"handoff {'missing' if case['handoff'] else 'not expected'}")
+    for card in cards:  # every handoff must be actionable in under 30 seconds
+        if card["card_words"] > handoff.MAX_CARD_WORDS:
+            failures.append(f"handoff card is {card['card_words']} words")
+        if not all(card.get(k) for k in ("customer_intent", "summary", "tried", "suggested_next")):
+            failures.append("handoff card has an empty field")
+        text = " ".join(str(card.get(k)) for k in ("customer_intent", "summary", "tried"))
+        for must in case.get("card_mentions", []):
+            if must.lower() not in text.lower():
+                failures.append(f"handoff card does not mention {must}")
+    return failures
+
+
 def grade(case: dict, turns: list[dict]) -> list[str]:
     """Return the list of failed checks (empty = pass)."""
     reply = turns[-1]["reply"]
@@ -114,11 +169,16 @@ def grade(case: dict, turns: list[dict]) -> list[str]:
     for tool in case.get("tools", []):
         if tool not in called:
             failures.append(f"did not call {tool}")
+    for group in case.get("tools_any", []):  # at least one tool of each group
+        if not called & set(group):
+            failures.append(f"did not call any of {group}")
     for tool in case.get("not_tools", []):
         if tool in called:
             failures.append(f"must not call {tool}")
     if turns[-1]["end"] != "done":
         failures.append(f"turn ended with {turns[-1]['end']}")
+    if "last_with_human" in case and turns[-1].get("with_human") != case["last_with_human"]:
+        failures.append("the bot replied while a human had the chat")
     return failures
 
 
@@ -129,7 +189,7 @@ def run_case(engine: str, case: dict) -> dict:
     db = fresh_store()
     try:
         turns = ENGINES[engine](db, case["turns"])
-        failures = grade(case, turns)
+        failures = grade(case, turns) + grade_state(case, db)
     except Exception as e:  # an exception is a failed case, not a crashed run
         turns, failures = [], [f"crashed: {type(e).__name__}: {e}"]
     finally:

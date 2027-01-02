@@ -236,6 +236,8 @@ Return workflow: Return requested → Check eligibility → Eligible? (no → Ex
 
 **Stretch:** let the human agent's replies flow back into eval data (what should the bot have said?).
 
+Note (built): LangGraph 1.3 with `langgraph-checkpoint-mongodb` 0.5 (`MongoDBSaver`). A mid-conversation `system` message must come right after a `user` message. mongomock needs a small shim for the saver's bulk writes; keep one real-MongoDB restart test.
+
 ## Phase 6: Guardrails and safety (week 10)
 
 **Goal:** the agent stays on topic, never leaks another customer's data, never promises what policy does not allow, and resists prompt injection from customer messages and uploaded documents.

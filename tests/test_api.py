@@ -100,12 +100,22 @@ def test_connectors_show_discovered_tools_and_no_secrets(api_db):
     r = client.get("/api/connectors").json()
     assert r["platform"] == "fake" and r["error"] is None
     names = {t["name"]: t for t in r["tools"]}
-    assert set(names) == {
+    visible = {n for n, t in names.items() if t["model_sees"] is not None}
+    assert visible == {
         "verify_customer",
         "list_orders",
         "get_order",
         "get_tracking",
         "search_policies",
+        "check_return_eligibility",
+        "request_return",
+        "request_cancellation",
+        "get_request_status",
+        "handoff_to_human",
     }
+    # Phase 5: internal and write tools are discovered but never shown to the model
+    hidden = {n for n, t in names.items() if t["model_sees"] is None}
+    assert hidden == {"get_order_facts", "list_returns", "create_return", "cancel_order"}
+    assert names["create_return"]["policy"]["write"] is True
     assert names["get_order"]["model_sees"] == ["order_id"]  # customer_id hidden
     assert names["get_order"]["policy"]["host_args"] == ["customer_id"]

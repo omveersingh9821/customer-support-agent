@@ -160,4 +160,9 @@ def test_agent_offers_every_tool(mongo_db):
         "get_order",
         "get_tracking",
         "search_policies",
+        "check_return_eligibility",
+        "request_return",
+        "request_cancellation",
+        "get_request_status",
+        "handoff_to_human",
     ]

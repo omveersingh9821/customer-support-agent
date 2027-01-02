@@ -211,3 +211,19 @@ class ShopifyStore:
         return next(
             (o for o in self.customer_orders(customer_id, 50) if o["order_id"] == order_id), None
         )
+
+    # ---- Phase 5: facts and writes ----
+
+    def existing_return(self, order_id: str) -> dict | None:
+        return None  # TODO: read Order.returns once we request read_returns
+
+    def list_returns(self, customer_id: str) -> list[dict]:
+        return []
+
+    def create_return(self, *args, **kwargs) -> dict:
+        # Shopify has returnRequest/returnCreate mutations (write_returns scope). Until we
+        # build and test them on a dev store, writes fail safely and go to a human.
+        raise NotImplementedError("Returns are not automated for Shopify stores yet.")
+
+    def cancel_order(self, *args, **kwargs) -> dict:
+        raise NotImplementedError("Cancellation is not automated for Shopify stores yet.")

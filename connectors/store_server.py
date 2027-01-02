@@ -32,6 +32,7 @@ from connectors.auth import current_seller
 from connectors.common import (
     drop_empty,
     error,
+    fmt_date,
     list_row,
     normalise_order_id,
     order_summary,
@@ -39,6 +40,10 @@ from connectors.common import (
 
 POLICY = "support/policy"
 HOST_IDENTITY = {POLICY: {"host_args": ["customer_id"], "requires_verification": True}}
+# Phase 5. INTERNAL tools are never shown to the model: only our workflows call them.
+# WRITE tools change the store; the host lets only an approved workflow action call them.
+INTERNAL = {POLICY: {"visibility": "internal", "host_args": ["customer_id"]}}
+WRITE = {POLICY: {"visibility": "internal", "write": True, "host_args": ["customer_id"]}}
 
 
 class StoreBackend(Protocol):
@@ -48,6 +53,12 @@ class StoreBackend(Protocol):
     def customer_orders(self, customer_id: str, limit: int = 10) -> list[dict]: ...
     def count_orders(self, customer_id: str) -> int: ...
     def get_order(self, customer_id: str, order_id: str) -> dict | None: ...
+    def existing_return(self, order_id: str) -> dict | None: ...
+    def list_returns(self, customer_id: str) -> list[dict]: ...
+    def create_return(
+        self, customer_id: str, order_id: str, reason: str, resolution: str, key: str
+    ) -> dict: ...
+    def cancel_order(self, customer_id: str, order_id: str, key: str) -> dict: ...
 
 
 def backend_from_config(db: Database, seller_id: str) -> StoreBackend:
@@ -173,5 +184,84 @@ def build_store_server(
                 "Ask the shopper to check the order ID, or call list_orders.",
             )
         return drop_empty(order_summary(order))
+
+    # ---------------------------------------------------------------- Phase 5 (internal)
+
+    @mcp.tool(
+        description="Raw facts about one order, for return and cancellation rules.", meta=INTERNAL
+    )
+    async def get_order_facts(customer_id: CustomerId, order_id: OrderId) -> dict:
+        order = await run("get_order", customer_id, normalise_order_id(order_id))
+        if order is None:
+            return error(
+                "order_not_found",
+                f"No order {order_id} for this shopper.",
+                "Ask the shopper to check the order ID.",
+            )
+        delivered = order.get("delivered_at")
+        return {
+            "order_id": order["order_id"],
+            "status": order["status"],
+            "product": order["product_name"],
+            "category": order.get("category"),  # None when the platform doesn't say
+            "on_sale": order.get("on_sale"),
+            "amount_inr": order["amount_inr"],
+            "payment_mode": order["payment_mode"],
+            "delivered_on": delivered.date().isoformat() if delivered else None,
+            "existing_return": await run("existing_return", order["order_id"]),
+        }
+
+    @mcp.tool(description="The shopper's return requests and their status.", meta=INTERNAL)
+    async def list_returns(customer_id: CustomerId) -> dict:
+        rows = await run("list_returns", customer_id)
+        return {
+            "returns": [
+                drop_empty(
+                    {
+                        "return_id": r["return_id"],
+                        "order_id": r["order_id"],
+                        "status": r["status"],
+                        "reason": r.get("reason"),
+                        "pickup_date": fmt_date(r.get("pickup_date")),
+                    }
+                )
+                for r in rows
+            ]
+        }
+
+    @mcp.tool(description="WRITE: create a return and book the reverse pickup.", meta=WRITE)
+    async def create_return(
+        customer_id: CustomerId,
+        order_id: OrderId,
+        reason: Annotated[str, Field(max_length=300)],
+        resolution: Annotated[str, Field(pattern="^(refund|exchange)$")],
+        idempotency_key: Annotated[str, Field(min_length=6, max_length=80)],
+    ) -> dict:
+        r = await run(
+            "create_return",
+            customer_id,
+            normalise_order_id(order_id),
+            reason,
+            resolution,
+            idempotency_key,
+        )
+        return drop_empty(
+            {
+                "return_id": r["return_id"],
+                "order_id": r["order_id"],
+                "status": r["status"],
+                "pickup_date": fmt_date(r.get("pickup_date")),
+                "pickup_courier": r.get("pickup_courier"),
+                "already_done": r.get("already_done"),
+            }
+        )
+
+    @mcp.tool(description="WRITE: cancel an order that has not shipped.", meta=WRITE)
+    async def cancel_order(
+        customer_id: CustomerId,
+        order_id: OrderId,
+        idempotency_key: Annotated[str, Field(min_length=6, max_length=80)],
+    ) -> dict:
+        return await run("cancel_order", customer_id, normalise_order_id(order_id), idempotency_key)
 
     return mcp

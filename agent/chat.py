@@ -31,7 +31,7 @@ from collections.abc import Iterator
 import anthropic
 from pymongo.database import Database
 
-from agent import llm, loop, tools
+from agent import handoff, llm, loop, tools
 from agent.prompts import render_system_prompt
 from store import chats
 
@@ -89,11 +89,47 @@ def start_or_load(db: Database, conversation_id: str | None, seller_id: str) -> 
     return conversation, True
 
 
-def build_messages(history: list[dict], new_message: str) -> list[dict]:
-    """Stored rows -> the API's messages list, plus the new user message at the end."""
-    messages = [{"role": row["role"], "content": row["content"]} for row in history]
+def build_messages(history: list[dict], new_message: str, note: str | None = None) -> list[dict]:
+    """Stored rows -> the API's messages list, plus the new user message at the end.
+
+    `note` (store news) goes in a SYSTEM message right after the user message: the API
+    accepts a mid-conversation system message only after a user message, and the model
+    treats it as coming from us, not from the shopper (so it can't be faked by typing).
+    """
+    messages = [
+        {"role": row["role"], "content": row["content"]}
+        for row in history
+        if row["role"] in ("user", "assistant", "system")
+    ]
     messages.append({"role": "user", "content": new_message})
+    if note:
+        messages.append({"role": "system", "content": note})
     return messages
+
+
+def pending_news(db: Database, conversation_id: str) -> tuple[str | None, list, list]:
+    """Store updates and human-agent messages the model hasn't seen yet."""
+    updates = list(
+        db.store_updates.find({"conversation_id": conversation_id, "delivered": False}).sort(
+            "created_at", 1
+        )
+    )
+    thread = list(
+        db.messages.find(
+            {"conversation_id": conversation_id, "kind": "human_thread", "noted": False}
+        ).sort("seq", 1)
+    )
+    lines = [f"- {u['text']}" for u in updates]
+    if thread:
+        lines.append("- While a human support agent had this chat, these messages were sent:")
+        lines += [f"    {m['from']}: {m['text']}" for m in thread]
+    if not lines:
+        return None, [], []
+    note = (
+        "Updates since the shopper last wrote (from the store's systems, not from the "
+        "shopper). Tell the shopper about any that matter to them:\n" + "\n".join(lines)
+    )
+    return note, [u["_id"] for u in updates], [m["_id"] for m in thread]
 
 
 def stream_reply(
@@ -111,8 +147,28 @@ def stream_reply(
     conversation_id = conversation["conversation_id"]
     yield {"type": "start", "conversation_id": conversation_id, "new": is_new}
 
+    open_card = handoff.active(db, conversation_id)
+    if open_card:
+        # A human has this chat: the bot stays silent; the message waits for the human.
+        chats.append_thread(db, conversation, "shopper", message)
+        yield {
+            "type": "done",
+            "conversation_id": conversation_id,
+            "reply": "",
+            "handoff": open_card["handoff_id"],
+            "with_human": True,
+            "saved": True,
+        }
+        return
+
     if conversation["last_context_tokens"] > context_budget():
         # Don't spend money on a context that has outgrown its budget: hand off instead.
+        handoff.auto_handoff(
+            db,
+            conversation_id,
+            "too_long",
+            "The chat passed its length budget, so the bot stopped to keep answers reliable.",
+        )
         yield {"type": "delta", "text": HANDOFF_TOO_LONG}
         yield {
             "type": "done",
@@ -133,10 +189,13 @@ def stream_reply(
         **llm.fallback_params(model),
     }
     ctx = tools.ToolContext.for_conversation(db, conversation)
+    note, update_ids, thread_ids = pending_news(db, conversation_id)
 
     result = None
     try:
-        for event in loop.run_loop(open_stream, params, build_messages(history, message), ctx):
+        for event in loop.run_loop(
+            open_stream, params, build_messages(history, message, note), ctx
+        ):
             if event["type"] == "loop_end":
                 result = event
             else:
@@ -150,6 +209,13 @@ def stream_reply(
         # Refusal, step limit, timeout or a cut-off reply: answer safely and save nothing,
         # because a half-finished turn (a tool call without its result) would break history.
         reply = REFUSAL_REPLY if result["end"] == "refusal" else HANDOFF_STUCK
+        if result["end"] != "refusal":
+            handoff.auto_handoff(
+                db,
+                conversation_id,
+                "bot_error",
+                f"The bot could not finish a reply ({result['end']}).",
+            )
         yield {"type": "delta", "text": reply}
         yield {
             "type": "done",
@@ -187,6 +253,8 @@ def stream_reply(
             "cost_inr": 0.0,
         }
     ]
+    if note:
+        rows.append({"role": "system", "kind": "store_update", "text": note, "content": note})
     # Every step the loop added, replayed verbatim next turn. The last one is the reply.
     model_by_step = {s["step"]: s for s in model_steps}
     step = 0
@@ -252,12 +320,36 @@ def stream_reply(
         },
     )
 
+    if update_ids:
+        db.store_updates.update_many({"_id": {"$in": update_ids}}, {"$set": {"delivered": True}})
+    if thread_ids:
+        db.messages.update_many({"_id": {"$in": thread_ids}}, {"$set": {"noted": True}})
+
+    # Backstops in code: some situations always get a human, whatever the model did.
+    if not handoff.active(db, conversation_id):
+        if handoff.LEGAL_WORDS.search(message):
+            handoff.auto_handoff(
+                db,
+                conversation_id,
+                "legal_or_safety",
+                "The shopper mentioned legal action or a complaint to an authority.",
+            )
+        elif ctx.verify_failures >= tools.MAX_VERIFY_FAILURES:
+            handoff.auto_handoff(
+                db,
+                conversation_id,
+                "verification_failed",
+                "Three failed identity checks; chat locked for safety.",
+            )
+    card = handoff.active(db, conversation_id)
+
     yield {
         "type": "done",
         "conversation_id": conversation_id,
         "reply": reply,
         "saved": True,
-        "handoff": None,
+        "handoff": card and card["handoff_id"],
+        "store_update": bool(note),
         "turn": turn,
         "user_tokens": user_tokens,
         "trace": result["trace"],
